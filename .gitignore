@@ -20,9 +20,9 @@ database.sqlite*
 *.zip
 *.csv
 ngrok*
-historical*.tsx
-historical*.md
-uninstall-service.js
+/historical*.tsx
+/historical*.md
+/uninstall-service.js
 
 # Ignorar credenciales y variables de entorno (¡CRÍTICO!)
 .env
