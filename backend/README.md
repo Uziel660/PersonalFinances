@@ -35,9 +35,3 @@ archivo `database.sqlite` en la raíz del proyecto la primera vez que corre.
   no lo activa por defecto ni lo persiste en el archivo `.sqlite`.
 - La FK `category_id` usa `ON DELETE RESTRICT` para impedir borrar una
   categoría que ya tiene transacciones asociadas (protege el historial).
-
-## Próximos pasos sugeridos
-
-- Agregar rutas PUT para editar transacciones/categorías.
-- Agregar endpoint de resumen (totales por mes, por categoría, balance).
-- Agregar autenticación si el portal deja de ser 100% local.
