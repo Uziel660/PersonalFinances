@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const body = await request.json()
     const { id } = await params
-    const res = await fetch(`${API_URL}/goals/${id}/contribute`, {
+    const res = await backendFetch(`${API_URL}/goals/${encodeURIComponent(id)}/contribute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

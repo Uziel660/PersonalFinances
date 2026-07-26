@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export const dynamic = 'force-dynamic'
 
@@ -9,7 +9,7 @@ export async function DELETE(
 ) {
   try {
     const { id } = await params
-    const res = await fetch(`${API_URL}/transactions/${id}`, {
+    const res = await backendFetch(`${API_URL}/transactions/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       cache: 'no-store'
     })
@@ -36,7 +36,7 @@ export async function PUT(
   try {
     const { id } = await params
     const body = await request.json()
-    const res = await fetch(`${API_URL}/transactions/${id}`, {
+    const res = await backendFetch(`${API_URL}/transactions/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

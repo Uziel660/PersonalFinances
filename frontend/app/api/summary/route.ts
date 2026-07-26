@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
   try {
-    const res = await fetch(`${API_URL}/summary`, { cache: 'no-store' })
+    const res = await backendFetch(`${API_URL}/summary`, { cache: 'no-store' })
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch summary' }, { status: res.status })
     }

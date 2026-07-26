@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export async function POST() {
   try {
-    const res = await fetch(`${API_URL}/subscriptions/process`, {
+    const res = await backendFetch(`${API_URL}/subscriptions/process`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     })

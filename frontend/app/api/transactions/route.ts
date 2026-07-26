@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   })
 
   try {
-    const res = await fetch(backendUrl.toString(), { cache: 'no-store' })
+    const res = await backendFetch(backendUrl.toString(), { cache: 'no-store' })
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch transactions' }, { status: res.status })
     }
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Datos de transacción inválidos' }, { status: 400 })
     }
 
-    const res = await fetch(`${API_URL}/transactions`, {
+    const res = await backendFetch(`${API_URL}/transactions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
