@@ -64,10 +64,21 @@ export interface Goal {
   is_pinned?: number
 }
 
+/**
+ * Lee el mensaje de error que devuelven las rutas de la API (`{ error }`).
+ * Se usa en todos los `fetch` para no perder el detalle del servidor y acabar
+ * mostrando un mensaje genérico al usuario.
+ */
+export async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  const body = await res.json().catch(() => null)
+  const detail = body && typeof body.error === 'string' ? body.error : null
+  return detail ? `${detail} (${res.status})` : `${fallback} (${res.status})`
+}
+
 export async function fetcher<T>(url: string): Promise<T> {
   const res = await fetch(url)
   if (!res.ok) {
-    throw new Error(`Error de conexión (${res.status})`)
+    throw new Error(await readErrorMessage(res, 'Error de conexión'))
   }
   return res.json()
 }

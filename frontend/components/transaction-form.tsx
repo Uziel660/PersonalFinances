@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { readErrorMessage } from '@/lib/api'
 import { CategorySelect } from './category-select'
 
 const inputClasses =
@@ -38,8 +39,7 @@ export function TransactionForm() {
       })
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.error ?? 'No se pudo guardar la transacción.')
+        throw new Error(await readErrorMessage(res, 'No se pudo guardar la transacción.'))
       }
 
       // Refresh all dashboard data

@@ -17,6 +17,23 @@ const cors = require('cors');
 const db = require('./database');
 console.log("BASE DE DATOS EN USO:", require('path').resolve(__dirname, 'database.sqlite'));
 const { backupDatabaseToDrive, getLastBackupStatus } = require('./driveBackup');
+const dbAsync = require('./dbAsync');
+
+/**
+ * Envuelve un handler async para que cualquier rechazo llegue al middleware
+ * de errores de Express, en vez de quedar como una promesa no manejada que
+ * deja al cliente esperando indefinidamente.
+ */
+const asyncHandler = (handler) => (req, res, next) =>
+  Promise.resolve(handler(req, res, next)).catch(next);
+
+/**
+ * Los errores de restricción de SQLite (FK, CHECK, NOT NULL) los provoca el
+ * cliente al enviar datos inválidos, no el servidor: se reportan como 400.
+ */
+function isConstraintError(err) {
+  return typeof err.message === 'string' && err.message.includes('SQLITE_CONSTRAINT');
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -78,9 +95,10 @@ app.get('/api/backup/status', (req, res) => {
 
 app.post('/api/backup/run', async (req, res) => {
   try {
-    const result = await backupDatabaseToDrive();
+    await backupDatabaseToDrive();
     res.status(200).json({ message: 'Backup completado exitosamente', status: getLastBackupStatus() });
   } catch (error) {
+    console.error('❌ Fallo al ejecutar el backup manual:', error);
     res.status(500).json({ error: 'Fallo al ejecutar backup: ' + error.message, status: getLastBackupStatus() });
   }
 });
@@ -564,7 +582,11 @@ app.post('/api/transactions', (req, res) => {
   db.run(sql, [amountInCents, type, category_id, description || null, tags || null, date], function (err) {
     if (err) {
       // Error típico aquí: FOREIGN KEY constraint failed (category_id inexistente).
-      return res.status(400).json({ error: err.message });
+      if (isConstraintError(err)) {
+        return res.status(400).json({ error: err.message });
+      }
+      console.error('❌ Error al crear la transacción:', err);
+      return res.status(500).json({ error: err.message });
     }
     res.status(201).json({
       id: this.lastID,
@@ -593,6 +615,9 @@ app.put('/api/transactions/:id', (req, res) => {
   if (amount === undefined || !category_id || !date) {
     return res.status(400).json({ error: 'Campos requeridos faltantes.' });
   }
+  if (isNaN(amount) || Number(amount) <= 0) {
+    return res.status(400).json({ error: 'El campo "amount" debe ser un número mayor a 0.' });
+  }
 
   const amountInCents = Math.round(Number(amount) * 100);
   const sql = `
@@ -602,7 +627,11 @@ app.put('/api/transactions/:id', (req, res) => {
   `;
 
   db.run(sql, [amountInCents, category_id, description || null, tags || null, date, id], function (err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) {
+      if (isConstraintError(err)) return res.status(400).json({ error: err.message });
+      console.error('❌ Error al actualizar la transacción:', err);
+      return res.status(500).json({ error: err.message });
+    }
     if (this.changes === 0) return res.status(404).json({ error: 'Transacción no encontrada.' });
     res.status(200).json({ message: 'Actualizado correctamente.' });
     scheduleBackup();
@@ -699,7 +728,11 @@ app.post('/api/subscriptions', (req, res) => {
     VALUES (?, ?, ?, ?, ?, ?);
   `;
   db.run(sql, [name, amountInCents, type, category_id, frequency, next_date], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) {
+      if (isConstraintError(err)) return res.status(400).json({ error: err.message });
+      console.error('❌ Error al crear la suscripción:', err);
+      return res.status(500).json({ error: err.message });
+    }
     res.status(201).json({ id: this.lastID });
   });
 });
@@ -712,7 +745,13 @@ app.put('/api/subscriptions/:id', (req, res) => {
   const { active } = req.body;
   const sql = 'UPDATE subscriptions SET active = ? WHERE id = ?;';
   db.run(sql, [active ? 1 : 0, req.params.id], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) {
+      console.error('❌ Error al actualizar la suscripción:', err);
+      return res.status(500).json({ error: err.message });
+    }
+    // Sin esta comprobación un id inexistente respondía 200 y la UI mostraba
+    // el cambio como aplicado.
+    if (this.changes === 0) return res.status(404).json({ error: 'Suscripción no encontrada.' });
     res.status(200).json({ message: 'Actualizado' });
   });
 });
@@ -724,7 +763,11 @@ app.put('/api/subscriptions/:id', (req, res) => {
 app.delete('/api/subscriptions/:id', (req, res) => {
   const sql = 'DELETE FROM subscriptions WHERE id = ?;';
   db.run(sql, [req.params.id], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) {
+      console.error('❌ Error al eliminar la suscripción:', err);
+      return res.status(500).json({ error: err.message });
+    }
+    if (this.changes === 0) return res.status(404).json({ error: 'Suscripción no encontrada.' });
     res.status(200).json({ message: 'Eliminado' });
   });
 });
@@ -733,53 +776,51 @@ app.delete('/api/subscriptions/:id', (req, res) => {
  * POST /api/subscriptions/process
  * Procesa las suscripciones pendientes y genera transacciones.
  */
-app.post('/api/subscriptions/process', (req, res) => {
+app.post('/api/subscriptions/process', asyncHandler(async (req, res) => {
   const today = new Date().toISOString().split('T')[0];
-  
-  const selectSql = 'SELECT * FROM subscriptions WHERE active = 1 AND next_date <= ?;';
-  db.all(selectSql, [today], (err, subs) => {
-    if (err) return res.status(500).json({ error: err.message });
-    if (subs.length === 0) return res.status(200).json({ processed: 0 });
 
-    let processedCount = 0;
-    let errors = [];
+  const subs = await dbAsync.all(
+    'SELECT * FROM subscriptions WHERE active = 1 AND next_date <= ?;',
+    [today]
+  );
+  if (subs.length === 0) return res.status(200).json({ processed: 0, errors: [] });
 
-    subs.forEach(sub => {
-      // Create transaction
-      const txSql = `
-        INSERT INTO transactions (amount, type, category_id, description, tags, date)
-        VALUES (?, ?, ?, ?, ?, ?);
-      `;
-      const desc = `${sub.name} (Auto)`;
-      const tags = 'suscripcion';
-      
-      db.run(txSql, [sub.amount, sub.type, sub.category_id, desc, tags, sub.next_date], (txErr) => {
-        if (txErr) {
-          errors.push(txErr.message);
-        } else {
-          // Calculate next date
-          const dateObj = new Date(sub.next_date);
-          if (sub.frequency === 'monthly') dateObj.setMonth(dateObj.getMonth() + 1);
-          else if (sub.frequency === 'yearly') dateObj.setFullYear(dateObj.getFullYear() + 1);
-          else if (sub.frequency === 'weekly') dateObj.setDate(dateObj.getDate() + 7);
-          else if (sub.frequency === 'biweekly') dateObj.setDate(dateObj.getDate() + 14);
-          
-          const newNextDate = dateObj.toISOString().split('T')[0];
-          
-          const updateSql = 'UPDATE subscriptions SET next_date = ? WHERE id = ?;';
-          db.run(updateSql, [newNextDate, sub.id]);
-          processedCount++;
-        }
+  let processedCount = 0;
+  const errors = [];
+
+  for (const sub of subs) {
+    // La transacción generada y el avance de next_date deben aplicarse juntos:
+    // si el UPDATE falla, la suscripción se cobraría otra vez en el siguiente
+    // procesamiento y quedaría duplicada.
+    try {
+      await dbAsync.withTransaction(async () => {
+        await dbAsync.run(
+          `INSERT INTO transactions (amount, type, category_id, description, tags, date)
+           VALUES (?, ?, ?, ?, ?, ?);`,
+          [sub.amount, sub.type, sub.category_id, `${sub.name} (Auto)`, 'suscripcion', sub.next_date]
+        );
+
+        const dateObj = new Date(sub.next_date);
+        if (sub.frequency === 'monthly') dateObj.setMonth(dateObj.getMonth() + 1);
+        else if (sub.frequency === 'yearly') dateObj.setFullYear(dateObj.getFullYear() + 1);
+        else if (sub.frequency === 'weekly') dateObj.setDate(dateObj.getDate() + 7);
+        else if (sub.frequency === 'biweekly') dateObj.setDate(dateObj.getDate() + 14);
+
+        await dbAsync.run('UPDATE subscriptions SET next_date = ? WHERE id = ?;', [
+          dateObj.toISOString().split('T')[0],
+          sub.id,
+        ]);
       });
-    });
+      processedCount++;
+    } catch (err) {
+      console.error(`❌ Error al procesar la suscripción ${sub.id} (${sub.name}):`, err.message);
+      errors.push({ id: sub.id, name: sub.name, error: err.message });
+    }
+  }
 
-    // Wait a bit for callbacks to finish (quick and dirty since sqlite3 runs in series generally if not parallelized, 
-    // but better to use promises in production. For this small app it's fine).
-    setTimeout(() => {
-      res.status(200).json({ processed: processedCount, errors });
-    }, 500);
-  });
-});
+  // 207 Multi-Status: parte de las suscripciones falló, el cliente debe verlo.
+  res.status(errors.length > 0 ? 207 : 200).json({ processed: processedCount, errors });
+}));
 
 // =======================================================================
 // RUTAS: SAVINGS GOALS
@@ -814,10 +855,17 @@ app.post('/api/goals', (req, res) => {
     return res.status(400).json({ error: 'Faltan campos obligatorios' });
   }
 
+  if (isNaN(target_amount) || Number(target_amount) <= 0) {
+    return res.status(400).json({ error: 'El campo "target_amount" debe ser un número mayor a 0' });
+  }
+
   const targetCents = Math.round(Number(target_amount) * 100);
   const sql = 'INSERT INTO savings_goals (name, target_amount, icon, deadline) VALUES (?, ?, ?, ?)';
   db.run(sql, [name, targetCents, icon || null, deadline || null], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) {
+      console.error('❌ Error al crear la meta:', err);
+      return res.status(500).json({ error: err.message });
+    }
     res.status(201).json({ id: this.lastID });
   });
 });
@@ -836,7 +884,11 @@ app.put('/api/goals/:id', (req, res) => {
 
   const sql = 'UPDATE savings_goals SET is_pinned = ? WHERE id = ?';
   db.run(sql, [is_pinned ? 1 : 0, goalId], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) {
+      console.error('❌ Error al actualizar la meta:', err);
+      return res.status(500).json({ error: err.message });
+    }
+    if (this.changes === 0) return res.status(404).json({ error: 'Meta no encontrada' });
     res.status(200).json({ message: 'Meta actualizada' });
   });
 });
@@ -845,66 +897,47 @@ app.put('/api/goals/:id', (req, res) => {
  * DELETE /api/goals/:id
  * Borra una meta de ahorro. Si tiene dinero acumulado, lo devuelve al balance como "income".
  */
-app.delete('/api/goals/:id', (req, res) => {
+app.delete('/api/goals/:id', asyncHandler(async (req, res) => {
   const goalId = req.params.id;
 
-  db.get('SELECT name, current_amount FROM savings_goals WHERE id = ?', [goalId], (err, goal) => {
-    if (err) return res.status(500).json({ error: err.message });
-    if (!goal) return res.status(404).json({ error: 'Meta no encontrada' });
+  const goal = await dbAsync.get('SELECT name, current_amount FROM savings_goals WHERE id = ?', [goalId]);
+  if (!goal) return res.status(404).json({ error: 'Meta no encontrada' });
 
-    const refundAmount = goal.current_amount;
+  const refundAmount = goal.current_amount;
 
-    if (refundAmount > 0) {
-      db.get("SELECT id FROM categories WHERE name = 'Ahorro'", (errCat, cat) => {
-        if (errCat || !cat) {
-          return res.status(500).json({ error: 'Categoría Ahorro no encontrada para reembolso' });
-        }
-        
-        const categoryId = cat.id;
-        const today = new Date().toISOString().split('T')[0];
+  if (refundAmount <= 0) {
+    await dbAsync.run('DELETE FROM savings_goals WHERE id = ?', [goalId]);
+    return res.status(200).json({ message: 'Meta eliminada' });
+  }
 
-        db.run('BEGIN TRANSACTION');
+  const cat = await dbAsync.get("SELECT id FROM categories WHERE name = 'Ahorro'");
+  if (!cat) {
+    return res.status(500).json({ error: 'Categoría Ahorro no encontrada para reembolso' });
+  }
 
-        db.run('DELETE FROM savings_goals WHERE id = ?', [goalId], (err3) => {
-          if (err3) {
-            db.run('ROLLBACK');
-            return res.status(500).json({ error: err3.message });
-          }
+  const today = new Date().toISOString().split('T')[0];
 
-          const txSql = `
-            INSERT INTO transactions (amount, type, category_id, description, tags, date)
-            VALUES (?, 'income', ?, ?, 'meta_ahorro_reembolso', ?)
-          `;
-          const desc = `Reembolso por borrar meta: ${goal.name}`;
-          db.run(txSql, [refundAmount, categoryId, desc, today], (err4) => {
-            if (err4) {
-              db.run('ROLLBACK');
-              return res.status(500).json({ error: err4.message });
-            }
-
-            db.run('COMMIT');
-            res.status(200).json({ message: 'Meta eliminada y saldo reembolsado', refunded: true });
-          });
-        });
-      });
-    } else {
-      db.run('DELETE FROM savings_goals WHERE id = ?', [goalId], (err2) => {
-        if (err2) return res.status(500).json({ error: err2.message });
-        res.status(200).json({ message: 'Meta eliminada' });
-      });
-    }
+  await dbAsync.withTransaction(async () => {
+    await dbAsync.run('DELETE FROM savings_goals WHERE id = ?', [goalId]);
+    await dbAsync.run(
+      `INSERT INTO transactions (amount, type, category_id, description, tags, date)
+       VALUES (?, 'income', ?, ?, 'meta_ahorro_reembolso', ?)`,
+      [refundAmount, cat.id, `Reembolso por borrar meta: ${goal.name}`, today]
+    );
   });
-});
+
+  res.status(200).json({ message: 'Meta eliminada y saldo reembolsado', refunded: true });
+}));
 
 /**
  * POST /api/goals/:id/contribute
  * Aporta dinero a la meta: suma a current_amount y crea un gasto en la cuenta principal
  * bajo la categoría "Ahorro".
  */
-app.post('/api/goals/:id/contribute', (req, res) => {
+app.post('/api/goals/:id/contribute', asyncHandler(async (req, res) => {
   const { amount } = req.body;
   const goalId = req.params.id;
-  if (!amount || Number(amount) <= 0) {
+  if (!amount || isNaN(amount) || Number(amount) <= 0) {
     return res.status(400).json({ error: 'Monto inválido' });
   }
 
@@ -912,49 +945,33 @@ app.post('/api/goals/:id/contribute', (req, res) => {
   const today = new Date().toISOString().split('T')[0];
 
   // Necesitamos el id de la categoría "Ahorro"
-  db.get("SELECT id FROM categories WHERE name = 'Ahorro'", (err, cat) => {
-    if (err || !cat) return res.status(500).json({ error: 'Categoría Ahorro no encontrada' });
-    const categoryId = cat.id;
+  const cat = await dbAsync.get("SELECT id FROM categories WHERE name = 'Ahorro'");
+  if (!cat) return res.status(500).json({ error: 'Categoría Ahorro no encontrada' });
 
-    // Obtener nombre de la meta para la descripción de la transacción
-    db.get("SELECT name FROM savings_goals WHERE id = ?", [goalId], (err2, goal) => {
-      if (err2 || !goal) return res.status(404).json({ error: 'Meta no encontrada' });
+  // Obtener nombre de la meta para la descripción de la transacción
+  const goal = await dbAsync.get('SELECT name FROM savings_goals WHERE id = ?', [goalId]);
+  if (!goal) return res.status(404).json({ error: 'Meta no encontrada' });
 
-      // Iniciar "transacción" manual en sqlite (muy básico)
-      db.run('BEGIN TRANSACTION');
+  await dbAsync.withTransaction(async () => {
+    // 1. Añadir a la meta (y desanclar automáticamente si se completa)
+    await dbAsync.run(
+      `UPDATE savings_goals
+       SET current_amount = current_amount + ?,
+           is_pinned = CASE WHEN (current_amount + ?) >= target_amount THEN 0 ELSE is_pinned END
+       WHERE id = ?`,
+      [amountCents, amountCents, goalId]
+    );
 
-      // 1. Añadir a la meta (y desanclar automáticamente si se completa)
-      const updateGoalSql = `
-        UPDATE savings_goals 
-        SET current_amount = current_amount + ?,
-            is_pinned = CASE WHEN (current_amount + ?) >= target_amount THEN 0 ELSE is_pinned END
-        WHERE id = ?
-      `;
-      db.run(updateGoalSql, [amountCents, amountCents, goalId], (err3) => {
-        if (err3) {
-          db.run('ROLLBACK');
-          return res.status(500).json({ error: err3.message });
-        }
-
-        // 2. Crear gasto asociado
-        const txSql = `
-          INSERT INTO transactions (amount, type, category_id, description, tags, date)
-          VALUES (?, 'expense', ?, ?, 'meta_ahorro', ?)
-        `;
-        const desc = `Aporte a: ${goal.name}`;
-        db.run(txSql, [amountCents, categoryId, desc, today], (err4) => {
-          if (err4) {
-            db.run('ROLLBACK');
-            return res.status(500).json({ error: err4.message });
-          }
-
-          db.run('COMMIT');
-          res.status(200).json({ message: 'Aporte realizado' });
-        });
-      });
-    });
+    // 2. Crear gasto asociado
+    await dbAsync.run(
+      `INSERT INTO transactions (amount, type, category_id, description, tags, date)
+       VALUES (?, 'expense', ?, ?, 'meta_ahorro', ?)`,
+      [amountCents, cat.id, `Aporte a: ${goal.name}`, today]
+    );
   });
-});
+
+  res.status(200).json({ message: 'Aporte realizado' });
+}));
 
 // =======================================================================
 // Manejo de rutas no encontradas
@@ -964,8 +981,43 @@ app.use((req, res) => {
 });
 
 // =======================================================================
+// Manejo centralizado de errores
+// =======================================================================
+/**
+ * Último eslabón: cualquier error lanzado en un handler (incluido el JSON mal
+ * formado que rechaza express.json) sale como JSON `{ error }` en vez del HTML
+ * por defecto de Express, que el frontend no puede parsear.
+ */
+app.use((err, req, res, next) => {
+  console.error(`❌ Error no manejado en ${req.method} ${req.originalUrl}:`, err);
+
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'El cuerpo de la petición no es JSON válido.' });
+  }
+
+  const status = isConstraintError(err) ? 400 : err.status || 500;
+  res.status(status).json({ error: err.message || 'Error interno del servidor.' });
+});
+
+// =======================================================================
 // INICIO DEL SERVIDOR
 // =======================================================================
+// Sin estos listeners, un fallo asíncrono fuera de una ruta (por ejemplo en el
+// backup con debounce) solo imprime un warning y deja el proceso en un estado
+// desconocido.
+process.on('unhandledRejection', (reason) => {
+  console.error('❌ Promesa rechazada sin manejar:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('❌ Excepción no capturada, cerrando el proceso:', err);
+  process.exit(1);
+});
+
 app.listen(PORT, () => {
   console.log(`✅ Backend corriendo en http://localhost:${PORT}`);
 });

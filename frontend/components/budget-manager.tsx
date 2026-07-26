@@ -3,15 +3,15 @@
 import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { AlertCircle, Plus, Loader2, Save, Trash2, Edit2 } from 'lucide-react'
-import { fetcher, formatCurrency, type Category } from '@/lib/api'
+import { fetcher, formatCurrency, readErrorMessage, type Category } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 
 const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
 
 export function BudgetManager() {
   const { mutate } = useSWRConfig()
-  const { data: categories, isLoading: isLoadingCat } = useSWR<Category[]>('/api/categories', fetcher)
-  const { data: categorySummary, isLoading: isLoadingSum } = useSWR<any[]>('/api/summary/categories', fetcher)
+  const { data: categories, isLoading: isLoadingCat, error: categoriesError } = useSWR<Category[]>('/api/categories', fetcher)
+  const { data: categorySummary, isLoading: isLoadingSum, error: summaryError } = useSWR<any[]>('/api/summary/categories', fetcher)
 
   const [editingCategoryId, setEditingCategoryId] = useState<number | null>(null)
   const [editAmount, setEditAmount] = useState('')
@@ -19,6 +19,8 @@ export function BudgetManager() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   const isLoading = isLoadingCat || isLoadingSum
+  // Sin esto un fallo de carga se veía como una lista de presupuestos vacía.
+  const loadError = categoriesError || summaryError
 
   // Combine categories with their current spending
   const budgets = useMemo(() => {
@@ -48,11 +50,11 @@ export function BudgetManager() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ budget_limit: limit })
       })
-      if (!res.ok) throw new Error('Error al guardar presupuesto')
+      if (!res.ok) throw new Error(await readErrorMessage(res, 'Error al guardar presupuesto'))
       await mutate('/api/categories')
       setEditingCategoryId(null)
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al guardar presupuesto')
     } finally {
       setIsSaving(false)
     }
@@ -69,6 +71,21 @@ export function BudgetManager() {
         <div className="h-6 w-1/3 animate-pulse rounded bg-muted mb-4" />
         <div className="flex flex-col gap-4">
           {[1,2,3].map(i => <div key={i} className="h-16 animate-pulse rounded-lg bg-muted/50" />)}
+        </div>
+      </section>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <section className="rounded-xl border border-border bg-card p-5">
+        <h2 className="text-base font-semibold text-foreground">Presupuestos Mensuales</h2>
+        <div className="mt-4 flex items-center gap-2 rounded-lg bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <AlertCircle className="size-4 shrink-0" />
+          <span>
+            No se pudieron cargar los presupuestos:{' '}
+            {loadError instanceof Error ? loadError.message : 'error desconocido'}
+          </span>
         </div>
       </section>
     )

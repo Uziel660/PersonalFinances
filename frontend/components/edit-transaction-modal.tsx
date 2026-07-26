@@ -4,6 +4,7 @@ import { useState, useEffect } from "react"
 import { X, DollarSign, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import useSWR from "swr"
+import { fetcher, readErrorMessage } from "@/lib/api"
 
 interface Category {
   id: number
@@ -29,8 +30,6 @@ interface EditTransactionModalProps {
   onSaved: () => void
 }
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json())
-
 const inputClasses =
   "w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring/60 focus:outline-none focus:ring-2 focus:ring-ring/30"
 
@@ -51,7 +50,7 @@ export function EditTransactionModal({
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const { data: categories } = useSWR<Category[]>("/api/categories", fetcher)
+  const { data: categories, error: categoriesError } = useSWR<Category[]>("/api/categories", fetcher)
 
   const filteredCategories = categories?.filter((c) => c.type === type) ?? []
 
@@ -74,10 +73,10 @@ export function EditTransactionModal({
     setError(null)
     try {
       const res = await fetch(`/api/transactions/${transaction.id}`, {
-        method: "PATCH",
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          amount_decimal: parseFloat(amount),
+          amount: parseFloat(amount),
           description,
           category_id: parseInt(categoryId),
           type,
@@ -85,7 +84,7 @@ export function EditTransactionModal({
           tags,
         }),
       })
-      if (!res.ok) throw new Error("No se pudo guardar los cambios")
+      if (!res.ok) throw new Error(await readErrorMessage(res, "No se pudo guardar los cambios"))
       onSaved()
       onClose()
     } catch (err) {
@@ -211,6 +210,13 @@ export function EditTransactionModal({
             className={inputClasses}
           />
         </div>
+
+        {categoriesError && (
+          <p className="mb-4 rounded-lg bg-expense/10 px-3 py-2 text-xs text-expense">
+            No se pudieron cargar las categorías:{" "}
+            {categoriesError instanceof Error ? categoriesError.message : "error desconocido"}
+          </p>
+        )}
 
         {/* Error */}
         {error && (

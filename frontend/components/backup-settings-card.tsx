@@ -4,6 +4,7 @@ import { useState } from "react"
 import { CloudUpload, CheckCircle2, AlertTriangle, Loader2, RefreshCw, ChevronDown, ChevronUp } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import useSWR from "swr"
+import { fetcher, readErrorMessage } from "@/lib/api"
 
 interface BackupStatus {
   success: boolean | null
@@ -11,8 +12,6 @@ interface BackupStatus {
   error: string | null
   isRunning?: boolean
 }
-
-const fetcher = (url: string) => fetch(url).then((r) => r.json())
 
 function formatRelativeTime(isoDate: string): string {
   const diff = Date.now() - new Date(isoDate).getTime()
@@ -31,11 +30,11 @@ export function BackupSettingsCard() {
   const [triggerSuccess, setTriggerSuccess] = useState(false)
   const [showFullError, setShowFullError] = useState(false)
 
-  const { data: status, mutate } = useSWR<BackupStatus>("/api/backup/status", fetcher, {
+  const { data: status, error: statusError, mutate } = useSWR<BackupStatus>("/api/backup/status", fetcher, {
     refreshInterval: 30_000,
   })
 
-  const hasError = status?.success === false || !!status?.error || !!triggerError
+  const hasError = status?.success === false || !!status?.error || !!triggerError || !!statusError
   const lastDate = status?.date
 
   const handleBackup = async () => {
@@ -45,8 +44,7 @@ export function BackupSettingsCard() {
     try {
       const res = await fetch("/api/backup/run", { method: "POST" })
       if (!res.ok) {
-        const errJson = await res.json().catch(() => null)
-        throw new Error(errJson?.error || "Fallo en la comunicación con el servidor")
+        throw new Error(await readErrorMessage(res, "Fallo en la comunicación con el servidor"))
       }
       setTriggerSuccess(true)
       await mutate()
@@ -57,7 +55,10 @@ export function BackupSettingsCard() {
     }
   }
 
-  const activeError = triggerError || status?.error
+  const activeError =
+    triggerError ||
+    status?.error ||
+    (statusError instanceof Error ? `No se pudo consultar el estado del respaldo: ${statusError.message}` : null)
 
   return (
     <div className="rounded-2xl border border-border/50 bg-card p-5">

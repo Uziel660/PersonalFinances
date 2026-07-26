@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { API_URL } from '@/lib/config'
+import { proxyError, readBackendError } from '@/lib/proxy'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,12 +15,12 @@ export async function GET(request: Request) {
   try {
     const res = await fetch(backendUrl.toString(), { cache: 'no-store' })
     if (!res.ok) {
-      return NextResponse.json({ error: 'Failed to fetch transactions' }, { status: res.status })
+      return NextResponse.json({ error: await readBackendError(res, 'Failed to fetch transactions') }, { status: res.status })
     }
     const data = await res.json()
     return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    return proxyError(err)
   }
 }
 
@@ -56,16 +57,15 @@ export async function POST(request: Request) {
     })
 
     if (!res.ok) {
-      const errorBody = await res.json().catch(() => null)
       return NextResponse.json(
-        { error: errorBody?.error || 'Failed to save transaction' },
+        { error: await readBackendError(res, 'Failed to save transaction') },
         { status: res.status }
       )
     }
 
     const data = await res.json()
     return NextResponse.json(data, { status: 201 })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    return proxyError(err)
   }
 }
