@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params
-    const res = await fetch(`${API_URL}/goals/${id}`, {
+    const res = await backendFetch(`${API_URL}/goals/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     })
     const data = await res.json()
@@ -21,7 +21,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
   try {
     const { id } = await params
     const body = await request.json()
-    const res = await fetch(`${API_URL}/goals/${id}`, {
+    const res = await backendFetch(`${API_URL}/goals/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

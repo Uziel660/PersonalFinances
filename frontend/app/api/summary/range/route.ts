@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,7 +13,11 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'start and end are required' }, { status: 400 })
     }
 
-    const res = await fetch(`${API_URL}/summary/range?start=${start}&end=${end}`, { cache: 'no-store' })
+    const backendUrl = new URL(`${API_URL}/summary/range`)
+    backendUrl.searchParams.set('start', start)
+    backendUrl.searchParams.set('end', end)
+
+    const res = await backendFetch(backendUrl.toString(), { cache: 'no-store' })
     if (!res.ok) {
       const errorBody = await res.json().catch(() => null)
       return NextResponse.json({ error: errorBody?.error || 'Failed to fetch range summary' }, { status: res.status })

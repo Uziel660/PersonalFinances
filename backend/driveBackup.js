@@ -40,7 +40,19 @@ const DB_FILE_NAME = 'database.sqlite';
 // https://drive.google.com/drive/folders/<ESTE_ES_EL_ID>
 const DRIVE_FOLDER_ID = process.env.GOOGLE_DRIVE_FOLDER_ID;
 
-console.log(`El ID de la carpeta donde se hará el backup es: ${DRIVE_FOLDER_ID}`);
+console.log(
+  DRIVE_FOLDER_ID
+    ? 'Carpeta de Google Drive para el backup configurada (GOOGLE_DRIVE_FOLDER_ID).'
+    : '⚠  GOOGLE_DRIVE_FOLDER_ID no está configurado; se buscará el archivo compartido.'
+);
+
+/**
+ * Escapa un valor para interpolarlo en el lenguaje de búsqueda de Drive
+ * (`q=...`), donde los literales van entre comillas simples.
+ */
+function escapeDriveQueryValue(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
 
 // Scope necesario: acceso a archivos y carpetas compartidas con la cuenta
 // (necesario para ver la carpeta creada por el usuario).
@@ -78,9 +90,9 @@ function getDriveClient() {
  */
 async function findExistingBackupFileId(drive) {
   // Primero intentamos buscar restringido a la carpeta
-  let query = `name = '${DB_FILE_NAME}' and trashed = false`;
+  let query = `name = '${escapeDriveQueryValue(DB_FILE_NAME)}' and trashed = false`;
   if (DRIVE_FOLDER_ID && DRIVE_FOLDER_ID !== 'TU_FOLDER_ID_AQUI') {
-    query += ` and '${DRIVE_FOLDER_ID}' in parents`;
+    query += ` and '${escapeDriveQueryValue(DRIVE_FOLDER_ID)}' in parents`;
   }
 
   try {
@@ -102,7 +114,7 @@ async function findExistingBackupFileId(drive) {
   // y el sistema lo detecte automáticamente sin requerir IDs manuales.
   try {
     const responseGlobal = await drive.files.list({
-      q: `name = '${DB_FILE_NAME}' and trashed = false`,
+      q: `name = '${escapeDriveQueryValue(DB_FILE_NAME)}' and trashed = false`,
       fields: 'files(id, name)',
       spaces: 'drive',
     });

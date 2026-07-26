@@ -26,6 +26,21 @@ archivo `database.sqlite` en la raíz del proyecto la primera vez que corre.
 | POST   | /api/transactions           | Crea una transacción                           |
 | DELETE | /api/transactions/:id       | Elimina una transacción por id                 |
 
+## Seguridad
+
+La API no tiene usuarios ni sesiones: quien pueda alcanzarla puede leer y
+modificar todas las finanzas y disparar backups a Google Drive. Por eso:
+
+- **Solo escucha en `127.0.0.1`** por defecto. Cambia `HOST` únicamente si sabes
+  lo que haces, y en ese caso define también `API_TOKEN`.
+- **`API_TOKEN` (opcional)**: si se define, toda petición debe llevar la cabecera
+  `x-api-token`. El frontend lo envía automáticamente usando `BACKEND_API_TOKEN`.
+- **CORS restringido** a `localhost` (puertos 3000-3002). Amplíalo con
+  `ALLOWED_ORIGINS` si sirves el frontend en otro origen. Un `origin: '*'`
+  permitiría a cualquier web que visites leer tus finanzas desde tu navegador.
+- **Nunca subas `.env` ni `credentials.json`** al repositorio (ya están en
+  `.gitignore`). Usa `.env.example` como plantilla.
+
 ## Notas de diseño
 
 - El monto (`amount`) se guarda en **centavos** (INTEGER) para evitar

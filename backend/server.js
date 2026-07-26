@@ -21,17 +21,104 @@ const { backupDatabaseToDrive, getLastBackupStatus } = require('./driveBackup');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// La API no tiene usuarios ni sesiones: solo debe ser accesible desde la
+// propia máquina. Escuchar en 0.0.0.0 expondría todas las finanzas (y el
+// endpoint de backup) a cualquiera en la red local.
+const HOST = process.env.HOST || '127.0.0.1';
 
+// Orígenes permitidos para el navegador. Por defecto solo el frontend local;
+// se puede ampliar con ALLOWED_ORIGINS="http://mi-host:3001,...".
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:3001',
+  'http://127.0.0.1:3001',
+  'http://localhost:3002',
+  'http://127.0.0.1:3002',
+];
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+const allowedOrigins = ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : DEFAULT_ALLOWED_ORIGINS;
+
+// Token compartido opcional: si se define API_TOKEN, toda petición debe
+// incluir la cabecera `x-api-token`. Permite proteger la API cuando se
+// expone fuera de localhost (por ejemplo mediante un túnel).
+const API_TOKEN = process.env.API_TOKEN || null;
 
 // ---------------------------------------------------------------------
 // Middlewares globales
 // ---------------------------------------------------------------------
 app.use(cors({
-  origin: '*',
+  origin: (origin, callback) => {
+    // Sin cabecera Origin (curl, el proxy del frontend en Next) o en la lista.
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  },
   methods: ['GET', 'POST', 'DELETE', 'PUT'],
-  credentials: true
-}));          // Permite peticiones desde el frontend (otro puerto/origen).
-app.use(express.json());  // Parsea automáticamente bodies JSON entrantes.
+  allowedHeaders: ['Content-Type', 'x-api-token'],
+}));
+app.use(express.json({ limit: '100kb' }));  // Parsea bodies JSON entrantes.
+
+if (API_TOKEN) {
+  app.use((req, res, next) => {
+    if (req.get('x-api-token') !== API_TOKEN) {
+      return res.status(401).json({ error: 'No autorizado.' });
+    }
+    next();
+  });
+}
+
+// ---------------------------------------------------------------------
+// Helpers de validación / respuesta
+// ---------------------------------------------------------------------
+
+/**
+ * Registra el error real en el log del servidor y responde con un mensaje
+ * genérico: los mensajes de SQLite filtran rutas de archivos y detalles del
+ * esquema al cliente.
+ */
+function sendServerError(res, err, message = 'Error interno del servidor.') {
+  console.error('❌', message, err);
+  return res.status(500).json({ error: message });
+}
+
+/** Devuelve el id como entero positivo, o null si no es válido. */
+function parseId(value) {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_PAGE_SIZE = 200;
+const MAX_TEXT_LENGTH = 500;
+
+/** true si `value` es un string no vacío y de longitud razonable. */
+function isValidText(value, { maxLength = MAX_TEXT_LENGTH } = {}) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength;
+}
+
+/** true si `value` es un monto numérico finito y positivo. */
+function isValidAmount(value) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 && amount <= 1e12;
+}
+
+/**
+ * Serializa un valor como campo CSV: siempre entrecomillado y con las comillas
+ * internas duplicadas. Los valores que empiezan con =, +, -, @, TAB o CR se
+ * prefijan con una comilla simple para que Excel/Sheets no los interprete como
+ * fórmulas (CSV injection).
+ */
+function csvField(value) {
+  if (value === null || value === undefined) return '';
+  let str = String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
 
 // =======================================================================
 // Backup automático a Google Drive (con debounce)
@@ -78,10 +165,11 @@ app.get('/api/backup/status', (req, res) => {
 
 app.post('/api/backup/run', async (req, res) => {
   try {
-    const result = await backupDatabaseToDrive();
+    await backupDatabaseToDrive();
     res.status(200).json({ message: 'Backup completado exitosamente', status: getLastBackupStatus() });
   } catch (error) {
-    res.status(500).json({ error: 'Fallo al ejecutar backup: ' + error.message, status: getLastBackupStatus() });
+    console.error('❌ Fallo al ejecutar backup:', error);
+    res.status(500).json({ error: 'Fallo al ejecutar backup.', status: getLastBackupStatus() });
   }
 });
 
@@ -98,7 +186,7 @@ app.get('/api/categories', (req, res) => {
 
   db.all(sql, [], (err, rows) => {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
     res.status(200).json(rows);
   });
@@ -112,18 +200,21 @@ app.get('/api/categories', (req, res) => {
 app.post('/api/categories', (req, res) => {
   const { name, type, icon } = req.body;
 
-  if (!name || !type) {
-    return res.status(400).json({ error: 'Los campos "name" y "type" son obligatorios.' });
+  if (!isValidText(name, { maxLength: 100 })) {
+    return res.status(400).json({ error: 'El campo "name" es obligatorio (texto, máx. 100 caracteres).' });
   }
   if (!['income', 'expense'].includes(type)) {
     return res.status(400).json({ error: 'El campo "type" debe ser "income" o "expense".' });
   }
+  if (icon !== undefined && icon !== null && !isValidText(icon, { maxLength: 50 })) {
+    return res.status(400).json({ error: 'El campo "icon" debe ser texto de máx. 50 caracteres.' });
+  }
 
   const sql = 'INSERT INTO categories (name, type, icon) VALUES (?, ?, ?);';
 
-  db.run(sql, [name, type, icon || null], function (err) {
+  db.run(sql, [name.trim(), type, icon || null], function (err) {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
     // "this.lastID" contiene el id autogenerado por SQLite.
     res.status(201).json({ id: this.lastID, name, type, icon: icon || null });
@@ -136,7 +227,10 @@ app.post('/api/categories', (req, res) => {
  * La restricción de llave foránea ON DELETE RESTRICT evita que se borre si tiene transacciones.
  */
 app.delete('/api/categories/:id', (req, res) => {
-  const { id } = req.params;
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
 
   const sql = 'DELETE FROM categories WHERE id = ?;';
 
@@ -147,7 +241,7 @@ app.delete('/api/categories/:id', (req, res) => {
           error: 'No se puede eliminar la categoría porque tiene transacciones asociadas.',
         });
       }
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
     if (this.changes === 0) {
       return res.status(404).json({ error: `No existe una categoría con id ${id}.` });
@@ -162,8 +256,17 @@ app.delete('/api/categories/:id', (req, res) => {
  * Body esperado: { budget_limit: number | null }
  */
 app.put('/api/categories/:id', (req, res) => {
-  const { id } = req.params;
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
   const { budget_limit } = req.body;
+
+  if (budget_limit !== null && budget_limit !== undefined) {
+    if (typeof budget_limit !== 'number' || !Number.isFinite(budget_limit) || budget_limit < 0) {
+      return res.status(400).json({ error: 'El campo "budget_limit" debe ser un número >= 0 o null.' });
+    }
+  }
 
   // Convert to cents if it's a number, otherwise null
   const limitInCents = typeof budget_limit === 'number' ? Math.round(budget_limit * 100) : null;
@@ -172,7 +275,7 @@ app.put('/api/categories/:id', (req, res) => {
 
   db.run(sql, [limitInCents, id], function (err) {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
     if (this.changes === 0) {
       return res.status(404).json({ error: `No existe una categoría con id ${id}.` });
@@ -232,14 +335,20 @@ app.get('/api/transactions', (req, res) => {
 
   // If page and limit are provided, return paginated object, else return array (retro-compatibility)
   if (page && limit) {
-    const pageNum = parseInt(page, 10);
-    const limitNum = parseInt(limit, 10);
-    const offsetNum = (pageNum - 1) * limitNum;
+    const pageNum = parseId(page);
+    const limitNum = parseId(limit);
+    if (pageNum === null || limitNum === null) {
+      return res.status(400).json({ error: '"page" y "limit" deben ser enteros positivos.' });
+    }
+    // Techo en el tamaño de página: un `limit` arbitrario permite pedir la
+    // base de datos completa en una sola respuesta.
+    const pageSize = Math.min(limitNum, MAX_PAGE_SIZE);
+    const offsetNum = (pageNum - 1) * pageSize;
 
     // Get total count first
     const countSql = `SELECT COUNT(*) as count ${baseSql}`;
     db.get(countSql, params, (errCount, rowCount) => {
-      if (errCount) return res.status(500).json({ error: errCount.message });
+      if (errCount) return sendServerError(res, errCount);
 
       let dataSql = `
         SELECT
@@ -250,15 +359,15 @@ app.get('/api/transactions', (req, res) => {
         ORDER BY t.date DESC, t.id DESC
         LIMIT ? OFFSET ?;
       `;
-      const dataParams = [...params, limitNum, offsetNum];
+      const dataParams = [...params, pageSize, offsetNum];
 
       db.all(dataSql, dataParams, (errData, rows) => {
-        if (errData) return res.status(500).json({ error: errData.message });
+        if (errData) return sendServerError(res, errData);
         res.status(200).json({
           data: rows,
           total: rowCount.count,
           page: pageNum,
-          totalPages: Math.ceil(rowCount.count / limitNum)
+          totalPages: Math.ceil(rowCount.count / pageSize)
         });
       });
     });
@@ -273,7 +382,7 @@ app.get('/api/transactions', (req, res) => {
       ORDER BY t.date DESC, t.id DESC;
     `;
     db.all(sql, params, (err, rows) => {
-      if (err) return res.status(500).json({ error: err.message });
+      if (err) return sendServerError(res, err);
       res.status(200).json(rows);
     });
   }
@@ -325,7 +434,7 @@ app.get('/api/transactions/export', (req, res) => {
 
   db.all(sql, params, (err, rows) => {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
 
     const csvLines = [];
@@ -333,16 +442,20 @@ app.get('/api/transactions/export', (req, res) => {
     csvLines.push('Fecha,Descripción,Etiquetas,Categoría,Tipo,Monto');
     
     rows.forEach(row => {
-      // Escapar campos con comas
-      const desc = row.description ? `"${row.description.replace(/"/g, '""')}"` : '';
-      const tagsStr = row.tags ? `"${row.tags.replace(/"/g, '""')}"` : '';
       const typeStr = row.type === 'income' ? 'Ingreso' : 'Gasto';
-      csvLines.push(`${row.date},${desc},${tagsStr},${row.category_name},${typeStr},${row.amount_decimal}`);
+      csvLines.push([
+        row.date,
+        row.description,
+        row.tags,
+        row.category_name,
+        typeStr,
+        row.amount_decimal,
+      ].map(csvField).join(','));
     });
 
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="transacciones.csv"');
-    res.status(200).send(csvLines.join('\\n'));
+    res.status(200).send(csvLines.join('\r\n'));
   });
 });
 
@@ -363,7 +476,7 @@ app.get('/api/summary', (req, res) => {
 
   db.all(sql, [], (err, rows) => {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
 
     // rows llega como algo tipo: [{ type: 'income', total_cents: 150000 }, { type: 'expense', total_cents: 45000 }]
@@ -404,7 +517,7 @@ app.get('/api/summary/monthly', (req, res) => {
 
   db.all(sql, [], (err, rows) => {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
 
     const monthlySummary = rows.map((row) => ({
@@ -423,7 +536,9 @@ app.get('/api/summary/monthly', (req, res) => {
  */
 app.get('/api/summary/range', (req, res) => {
   const { start, end } = req.query;
-  if (!start || !end) return res.status(400).json({ error: 'start y end requeridos (YYYY-MM-DD).' });
+  if (typeof start !== 'string' || typeof end !== 'string' || !DATE_RE.test(start) || !DATE_RE.test(end)) {
+    return res.status(400).json({ error: 'start y end requeridos (YYYY-MM-DD).' });
+  }
 
   const summarySql = `
     SELECT type, SUM(amount) AS total_cents
@@ -433,7 +548,7 @@ app.get('/api/summary/range', (req, res) => {
   `;
   
   db.all(summarySql, [start, end], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     
     const totals = { income: 0, expense: 0 };
     rows.forEach((r) => { totals[r.type] = r.total_cents; });
@@ -448,7 +563,7 @@ app.get('/api/summary/range', (req, res) => {
     `;
 
     db.all(categorySql, [start, end], (errCat, catRows) => {
-      if (errCat) return res.status(500).json({ error: errCat.message });
+      if (errCat) return sendServerError(res, errCat);
 
       const categories = catRows.map(r => ({
         id: r.id, name: r.name, icon: r.icon,
@@ -473,7 +588,14 @@ app.get('/api/summary/range', (req, res) => {
  */
 app.get('/api/summary/categories', (req, res) => {
   const { year, month } = req.query;
-  
+
+  if (year !== undefined && !/^\d{4}$/.test(String(year))) {
+    return res.status(400).json({ error: 'El parámetro "year" debe tener formato YYYY.' });
+  }
+  if (month !== undefined && !/^\d{2}$/.test(String(month))) {
+    return res.status(400).json({ error: 'El parámetro "month" debe tener formato MM.' });
+  }
+
   let sql = `
     SELECT
       c.id,
@@ -510,7 +632,7 @@ app.get('/api/summary/categories', (req, res) => {
 
   db.all(sql, params, (err, rows) => {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
 
     const categorySummary = rows.map((row) => ({
@@ -549,8 +671,23 @@ app.post('/api/transactions', (req, res) => {
   if (!['income', 'expense'].includes(type)) {
     return res.status(400).json({ error: 'El campo "type" debe ser "income" o "expense".' });
   }
-  if (isNaN(amount) || Number(amount) <= 0) {
+  if (!isValidAmount(amount)) {
     return res.status(400).json({ error: 'El campo "amount" debe ser un número mayor a 0.' });
+  }
+  if (parseId(category_id) === null) {
+    return res.status(400).json({ error: 'El campo "category_id" debe ser un entero positivo.' });
+  }
+  if (typeof date !== 'string' || !DATE_RE.test(date)) {
+    return res.status(400).json({ error: 'El campo "date" debe tener formato YYYY-MM-DD.' });
+  }
+  if (description !== undefined && description !== null && typeof description !== 'string') {
+    return res.status(400).json({ error: 'El campo "description" debe ser texto.' });
+  }
+  if (tags !== undefined && tags !== null && typeof tags !== 'string') {
+    return res.status(400).json({ error: 'El campo "tags" debe ser texto.' });
+  }
+  if ((description || '').length > MAX_TEXT_LENGTH || (tags || '').length > MAX_TEXT_LENGTH) {
+    return res.status(400).json({ error: `"description" y "tags" admiten máx. ${MAX_TEXT_LENGTH} caracteres.` });
   }
 
   // Conversión a centavos (INTEGER) para precisión exacta.
@@ -564,7 +701,8 @@ app.post('/api/transactions', (req, res) => {
   db.run(sql, [amountInCents, type, category_id, description || null, tags || null, date], function (err) {
     if (err) {
       // Error típico aquí: FOREIGN KEY constraint failed (category_id inexistente).
-      return res.status(400).json({ error: err.message });
+      console.error('❌ Error al crear transacción:', err);
+      return res.status(400).json({ error: 'No se pudo crear la transacción; revisa los datos enviados.' });
     }
     res.status(201).json({
       id: this.lastID,
@@ -588,10 +726,25 @@ app.post('/api/transactions', (req, res) => {
  * Edita una transacción existente.
  */
 app.put('/api/transactions/:id', (req, res) => {
-  const { id } = req.params;
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
   const { amount, category_id, description, tags, date } = req.body;
   if (amount === undefined || !category_id || !date) {
     return res.status(400).json({ error: 'Campos requeridos faltantes.' });
+  }
+  if (!isValidAmount(amount)) {
+    return res.status(400).json({ error: 'El campo "amount" debe ser un número mayor a 0.' });
+  }
+  if (parseId(category_id) === null) {
+    return res.status(400).json({ error: 'El campo "category_id" debe ser un entero positivo.' });
+  }
+  if (typeof date !== 'string' || !DATE_RE.test(date)) {
+    return res.status(400).json({ error: 'El campo "date" debe tener formato YYYY-MM-DD.' });
+  }
+  if ((description || '').length > MAX_TEXT_LENGTH || (tags || '').length > MAX_TEXT_LENGTH) {
+    return res.status(400).json({ error: `"description" y "tags" admiten máx. ${MAX_TEXT_LENGTH} caracteres.` });
   }
 
   const amountInCents = Math.round(Number(amount) * 100);
@@ -602,7 +755,7 @@ app.put('/api/transactions/:id', (req, res) => {
   `;
 
   db.run(sql, [amountInCents, category_id, description || null, tags || null, date, id], function (err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     if (this.changes === 0) return res.status(404).json({ error: 'Transacción no encontrada.' });
     res.status(200).json({ message: 'Actualizado correctamente.' });
     scheduleBackup();
@@ -614,9 +767,9 @@ app.put('/api/transactions/:id', (req, res) => {
  * Extrae y deduce todas las etiquetas únicas.
  */
 app.get('/api/tags', (req, res) => {
-  const sql = 'SELECT tags FROM transactions WHERE tags IS NOT NULL AND tags != "";';
+  const sql = "SELECT tags FROM transactions WHERE tags IS NOT NULL AND tags != '';";
   db.all(sql, [], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     
     const uniqueTags = new Set();
     rows.forEach(row => {
@@ -634,13 +787,16 @@ app.get('/api/tags', (req, res) => {
  * Elimina una transacción específica por su id.
  */
 app.delete('/api/transactions/:id', (req, res) => {
-  const { id } = req.params;
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
 
   const sql = 'DELETE FROM transactions WHERE id = ?;';
 
   db.run(sql, [id], function (err) {
     if (err) {
-      return res.status(500).json({ error: err.message });
+      return sendServerError(res, err);
     }
     if (this.changes === 0) {
       return res.status(404).json({ error: `No existe una transacción con id ${id}.` });
@@ -678,7 +834,7 @@ app.get('/api/subscriptions', (req, res) => {
     ORDER BY s.next_date ASC;
   `;
   db.all(sql, [], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     res.status(200).json(rows);
   });
 });
@@ -692,14 +848,32 @@ app.post('/api/subscriptions', (req, res) => {
   if (!name || !amount || !type || !category_id || !frequency || !next_date) {
     return res.status(400).json({ error: 'Todos los campos son obligatorios.' });
   }
+  if (!isValidText(name, { maxLength: 100 })) {
+    return res.status(400).json({ error: 'El campo "name" admite máx. 100 caracteres.' });
+  }
+  if (!isValidAmount(amount)) {
+    return res.status(400).json({ error: 'El campo "amount" debe ser un número mayor a 0.' });
+  }
+  if (!['income', 'expense'].includes(type)) {
+    return res.status(400).json({ error: 'El campo "type" debe ser "income" o "expense".' });
+  }
+  if (parseId(category_id) === null) {
+    return res.status(400).json({ error: 'El campo "category_id" debe ser un entero positivo.' });
+  }
+  if (!['weekly', 'biweekly', 'monthly', 'yearly'].includes(frequency)) {
+    return res.status(400).json({ error: 'El campo "frequency" debe ser weekly, biweekly, monthly o yearly.' });
+  }
+  if (typeof next_date !== 'string' || !DATE_RE.test(next_date)) {
+    return res.status(400).json({ error: 'El campo "next_date" debe tener formato YYYY-MM-DD.' });
+  }
 
   const amountInCents = Math.round(Number(amount) * 100);
   const sql = `
     INSERT INTO subscriptions (name, amount, type, category_id, frequency, next_date)
     VALUES (?, ?, ?, ?, ?, ?);
   `;
-  db.run(sql, [name, amountInCents, type, category_id, frequency, next_date], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+  db.run(sql, [name.trim(), amountInCents, type, category_id, frequency, next_date], function(err) {
+    if (err) return sendServerError(res, err);
     res.status(201).json({ id: this.lastID });
   });
 });
@@ -709,10 +883,18 @@ app.post('/api/subscriptions', (req, res) => {
  * Actualiza una suscripción (toggle active).
  */
 app.put('/api/subscriptions/:id', (req, res) => {
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
   const { active } = req.body;
+  if (typeof active !== 'boolean' && active !== 0 && active !== 1) {
+    return res.status(400).json({ error: 'El campo "active" debe ser booleano.' });
+  }
   const sql = 'UPDATE subscriptions SET active = ? WHERE id = ?;';
-  db.run(sql, [active ? 1 : 0, req.params.id], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+  db.run(sql, [active ? 1 : 0, id], function(err) {
+    if (err) return sendServerError(res, err);
+    if (this.changes === 0) return res.status(404).json({ error: 'Suscripción no encontrada.' });
     res.status(200).json({ message: 'Actualizado' });
   });
 });
@@ -722,9 +904,14 @@ app.put('/api/subscriptions/:id', (req, res) => {
  * Elimina una suscripción.
  */
 app.delete('/api/subscriptions/:id', (req, res) => {
+  const id = parseId(req.params.id);
+  if (id === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
   const sql = 'DELETE FROM subscriptions WHERE id = ?;';
-  db.run(sql, [req.params.id], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+  db.run(sql, [id], function(err) {
+    if (err) return sendServerError(res, err);
+    if (this.changes === 0) return res.status(404).json({ error: 'Suscripción no encontrada.' });
     res.status(200).json({ message: 'Eliminado' });
   });
 });
@@ -738,7 +925,7 @@ app.post('/api/subscriptions/process', (req, res) => {
   
   const selectSql = 'SELECT * FROM subscriptions WHERE active = 1 AND next_date <= ?;';
   db.all(selectSql, [today], (err, subs) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     if (subs.length === 0) return res.status(200).json({ processed: 0 });
 
     let processedCount = 0;
@@ -792,7 +979,7 @@ app.post('/api/subscriptions/process', (req, res) => {
 app.get('/api/goals', (req, res) => {
   const sql = 'SELECT * FROM savings_goals ORDER BY deadline ASC;';
   db.all(sql, [], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     
     // Transform to decimal before sending to frontend
     const goals = rows.map(r => ({
@@ -813,11 +1000,23 @@ app.post('/api/goals', (req, res) => {
   if (!name || !target_amount) {
     return res.status(400).json({ error: 'Faltan campos obligatorios' });
   }
+  if (!isValidText(name, { maxLength: 100 })) {
+    return res.status(400).json({ error: 'El campo "name" admite máx. 100 caracteres.' });
+  }
+  if (!isValidAmount(target_amount)) {
+    return res.status(400).json({ error: 'El campo "target_amount" debe ser un número mayor a 0.' });
+  }
+  if (icon !== undefined && icon !== null && !isValidText(icon, { maxLength: 50 })) {
+    return res.status(400).json({ error: 'El campo "icon" debe ser texto de máx. 50 caracteres.' });
+  }
+  if (deadline !== undefined && deadline !== null && deadline !== '' && !DATE_RE.test(String(deadline))) {
+    return res.status(400).json({ error: 'El campo "deadline" debe tener formato YYYY-MM-DD.' });
+  }
 
   const targetCents = Math.round(Number(target_amount) * 100);
   const sql = 'INSERT INTO savings_goals (name, target_amount, icon, deadline) VALUES (?, ?, ?, ?)';
-  db.run(sql, [name, targetCents, icon || null, deadline || null], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+  db.run(sql, [name.trim(), targetCents, icon || null, deadline || null], function(err) {
+    if (err) return sendServerError(res, err);
     res.status(201).json({ id: this.lastID });
   });
 });
@@ -828,15 +1027,19 @@ app.post('/api/goals', (req, res) => {
  */
 app.put('/api/goals/:id', (req, res) => {
   const { is_pinned } = req.body;
-  const goalId = req.params.id;
+  const goalId = parseId(req.params.id);
+  if (goalId === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
 
-  if (is_pinned === undefined) {
-    return res.status(400).json({ error: 'Campo is_pinned requerido' });
+  if (typeof is_pinned !== 'boolean' && is_pinned !== 0 && is_pinned !== 1) {
+    return res.status(400).json({ error: 'Campo is_pinned requerido (booleano)' });
   }
 
   const sql = 'UPDATE savings_goals SET is_pinned = ? WHERE id = ?';
   db.run(sql, [is_pinned ? 1 : 0, goalId], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
+    if (this.changes === 0) return res.status(404).json({ error: 'Meta no encontrada' });
     res.status(200).json({ message: 'Meta actualizada' });
   });
 });
@@ -846,10 +1049,13 @@ app.put('/api/goals/:id', (req, res) => {
  * Borra una meta de ahorro. Si tiene dinero acumulado, lo devuelve al balance como "income".
  */
 app.delete('/api/goals/:id', (req, res) => {
-  const goalId = req.params.id;
+  const goalId = parseId(req.params.id);
+  if (goalId === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
 
   db.get('SELECT name, current_amount FROM savings_goals WHERE id = ?', [goalId], (err, goal) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendServerError(res, err);
     if (!goal) return res.status(404).json({ error: 'Meta no encontrada' });
 
     const refundAmount = goal.current_amount;
@@ -868,7 +1074,7 @@ app.delete('/api/goals/:id', (req, res) => {
         db.run('DELETE FROM savings_goals WHERE id = ?', [goalId], (err3) => {
           if (err3) {
             db.run('ROLLBACK');
-            return res.status(500).json({ error: err3.message });
+            return sendServerError(res, err3);
           }
 
           const txSql = `
@@ -879,7 +1085,7 @@ app.delete('/api/goals/:id', (req, res) => {
           db.run(txSql, [refundAmount, categoryId, desc, today], (err4) => {
             if (err4) {
               db.run('ROLLBACK');
-              return res.status(500).json({ error: err4.message });
+              return sendServerError(res, err4);
             }
 
             db.run('COMMIT');
@@ -889,7 +1095,7 @@ app.delete('/api/goals/:id', (req, res) => {
       });
     } else {
       db.run('DELETE FROM savings_goals WHERE id = ?', [goalId], (err2) => {
-        if (err2) return res.status(500).json({ error: err2.message });
+        if (err2) return sendServerError(res, err2);
         res.status(200).json({ message: 'Meta eliminada' });
       });
     }
@@ -903,8 +1109,11 @@ app.delete('/api/goals/:id', (req, res) => {
  */
 app.post('/api/goals/:id/contribute', (req, res) => {
   const { amount } = req.body;
-  const goalId = req.params.id;
-  if (!amount || Number(amount) <= 0) {
+  const goalId = parseId(req.params.id);
+  if (goalId === null) {
+    return res.status(400).json({ error: 'El id debe ser un entero positivo.' });
+  }
+  if (!isValidAmount(amount)) {
     return res.status(400).json({ error: 'Monto inválido' });
   }
 
@@ -933,7 +1142,7 @@ app.post('/api/goals/:id/contribute', (req, res) => {
       db.run(updateGoalSql, [amountCents, amountCents, goalId], (err3) => {
         if (err3) {
           db.run('ROLLBACK');
-          return res.status(500).json({ error: err3.message });
+          return sendServerError(res, err3);
         }
 
         // 2. Crear gasto asociado
@@ -945,7 +1154,7 @@ app.post('/api/goals/:id/contribute', (req, res) => {
         db.run(txSql, [amountCents, categoryId, desc, today], (err4) => {
           if (err4) {
             db.run('ROLLBACK');
-            return res.status(500).json({ error: err4.message });
+            return sendServerError(res, err4);
           }
 
           db.run('COMMIT');
@@ -966,6 +1175,12 @@ app.use((req, res) => {
 // =======================================================================
 // INICIO DEL SERVIDOR
 // =======================================================================
-app.listen(PORT, () => {
-  console.log(`✅ Backend corriendo en http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`✅ Backend corriendo en http://${HOST}:${PORT}`);
+  if (HOST !== '127.0.0.1' && HOST !== 'localhost' && !API_TOKEN) {
+    console.warn(
+      '⚠  El backend escucha fuera de localhost sin API_TOKEN: cualquier equipo ' +
+      'de la red puede leer y modificar tus finanzas.'
+    );
+  }
 });

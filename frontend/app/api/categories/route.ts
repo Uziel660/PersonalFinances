@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { API_URL, backendFetch } from '@/lib/config'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
   try {
-    const res = await fetch(`${API_URL}/categories`, { cache: 'no-store' })
+    const res = await backendFetch(`${API_URL}/categories`, { cache: 'no-store' })
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch categories' }, { status: res.status })
     }
@@ -29,7 +29,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Datos de categoría inválidos' }, { status: 400 })
     }
 
-    const res = await fetch(`${API_URL}/categories`, {
+    const res = await backendFetch(`${API_URL}/categories`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
