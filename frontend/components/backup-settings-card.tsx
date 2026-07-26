@@ -4,6 +4,8 @@ import { useState } from "react"
 import { CloudUpload, CheckCircle2, AlertTriangle, Loader2, RefreshCw, ChevronDown, ChevronUp } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import useSWR from "swr"
+import { fetcher } from "@/lib/api"
+import { apiMutate, errorMessageOf } from "@/lib/http"
 
 interface BackupStatus {
   success: boolean | null
@@ -11,8 +13,6 @@ interface BackupStatus {
   error: string | null
   isRunning?: boolean
 }
-
-const fetcher = (url: string) => fetch(url).then((r) => r.json())
 
 function formatRelativeTime(isoDate: string): string {
   const diff = Date.now() - new Date(isoDate).getTime()
@@ -43,15 +43,14 @@ export function BackupSettingsCard() {
     setTriggerError(null)
     setTriggerSuccess(false)
     try {
-      const res = await fetch("/api/backup/run", { method: "POST" })
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => null)
-        throw new Error(errJson?.error || "Fallo en la comunicación con el servidor")
-      }
+      await apiMutate("/api/backup/run", {
+        method: "POST",
+        errorMessage: "Fallo en la comunicación con el servidor",
+      })
       setTriggerSuccess(true)
       await mutate()
     } catch (err) {
-      setTriggerError(err instanceof Error ? err.message : "Error inesperado")
+      setTriggerError(errorMessageOf(err, "Error inesperado"))
     } finally {
       setIsBacking(false)
     }

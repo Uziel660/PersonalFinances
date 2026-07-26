@@ -1,25 +1,15 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { proxyGet, proxyMutation } from '@/lib/proxy'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
-  try {
-    const res = await fetch(`${API_URL}/categories`, { cache: 'no-store' })
-    if (!res.ok) {
-      return NextResponse.json({ error: 'Failed to fetch categories' }, { status: res.status })
-    }
-    const data = await res.json()
-    return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
-  }
+  return proxyGet('/categories', { errorMessage: 'Failed to fetch categories' })
 }
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json()
-    const { name, type, icon } = body
+    const { name, type, icon } = await request.json()
 
     if (
       typeof name !== 'string' ||
@@ -29,26 +19,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Datos de categoría inválidos' }, { status: 400 })
     }
 
-    const res = await fetch(`${API_URL}/categories`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: name.trim(),
-        type,
-        icon: icon || 'Tag',
-      }),
+    return await proxyMutation('POST', '/categories', {
+      body: { name: name.trim(), type, icon: icon || 'Tag' },
+      errorMessage: 'Failed to save category',
+      successStatus: 201,
     })
-
-    if (!res.ok) {
-      const errorBody = await res.json().catch(() => null)
-      return NextResponse.json(
-        { error: errorBody?.error || 'Failed to save category' },
-        { status: res.status }
-      )
-    }
-
-    const data = await res.json()
-    return NextResponse.json(data, { status: 201 })
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 })
   }

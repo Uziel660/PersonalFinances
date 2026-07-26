@@ -4,9 +4,9 @@ import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { AlertCircle, Plus, Loader2, Save, Trash2, Edit2 } from 'lucide-react'
 import { fetcher, formatCurrency, type Category } from '@/lib/api'
+import { apiMutate, errorMessageOf } from '@/lib/http'
+import { compactInputClasses as inputClasses } from '@/lib/ui'
 import { Button } from '@/components/ui/button'
-
-const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
 
 export function BudgetManager() {
   const { mutate } = useSWRConfig()
@@ -43,16 +43,15 @@ export function BudgetManager() {
     setIsSaving(true)
     setErrorMsg(null)
     try {
-      const res = await fetch(`/api/categories/${categoryId}`, {
+      await apiMutate(`/api/categories/${categoryId}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ budget_limit: limit })
+        body: { budget_limit: limit },
+        errorMessage: 'Error al guardar presupuesto',
       })
-      if (!res.ok) throw new Error('Error al guardar presupuesto')
       await mutate('/api/categories')
       setEditingCategoryId(null)
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(errorMessageOf(err, 'Error al guardar presupuesto'))
     } finally {
       setIsSaving(false)
     }

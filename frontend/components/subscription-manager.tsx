@@ -2,10 +2,10 @@ import { useState } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Trash2, Power, AlertCircle, Loader2 } from 'lucide-react'
 import { fetcher, formatCurrency, type Subscription } from '@/lib/api'
+import { apiMutate, errorMessageOf } from '@/lib/http'
+import { inputClasses } from '@/lib/ui'
 import { Button } from '@/components/ui/button'
 import { CategorySelect } from './category-select'
-
-const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
 
 export function SubscriptionManager() {
   const { mutate } = useSWRConfig()
@@ -24,10 +24,10 @@ export function SubscriptionManager() {
 
   const handleToggle = async (id: number, currentActive: number) => {
     try {
-      await fetch(`/api/subscriptions/${id}`, {
+      await apiMutate(`/api/subscriptions/${id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: currentActive ? 0 : 1 })
+        body: { active: currentActive ? 0 : 1 },
+        errorMessage: 'Error al actualizar suscripción',
       })
       mutate('/api/subscriptions')
     } catch (err) {
@@ -38,7 +38,10 @@ export function SubscriptionManager() {
   const handleDelete = async (id: number) => {
     if (!confirm('¿Seguro que deseas eliminar esta suscripción?')) return
     try {
-      await fetch(`/api/subscriptions/${id}`, { method: 'DELETE' })
+      await apiMutate(`/api/subscriptions/${id}`, {
+        method: 'DELETE',
+        errorMessage: 'Error al eliminar suscripción',
+      })
       mutate('/api/subscriptions')
     } catch (err) {
       console.error(err)
@@ -51,23 +54,18 @@ export function SubscriptionManager() {
     setErrorMsg(null)
 
     try {
-      const res = await fetch('/api/subscriptions', {
+      await apiMutate('/api/subscriptions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           name,
           amount: Number(amount),
           type,
           category_id: Number(categoryId),
           frequency,
           next_date: nextDate
-        })
+        },
+        errorMessage: 'Error al guardar suscripción',
       })
-
-      if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al guardar suscripción')
-      }
 
       await mutate('/api/subscriptions')
       setIsAdding(false)
@@ -75,8 +73,8 @@ export function SubscriptionManager() {
       setAmount('')
       setCategoryId('')
       setNextDate('')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(errorMessageOf(err, 'Error al guardar suscripción'))
     } finally {
       setSubmitting(false)
     }

@@ -4,9 +4,10 @@ import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Trash2, AlertCircle, Loader2, Target, DollarSign, X, Pin } from 'lucide-react'
 import { fetcher, formatCurrency, type Goal } from '@/lib/api'
+import { apiMutate, errorMessageOf } from '@/lib/http'
+import { revalidateDashboard } from '@/lib/revalidate'
+import { inputClasses } from '@/lib/ui'
 import { Button } from '@/components/ui/button'
-
-const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
 
 export function SavingsGoals() {
   const { mutate } = useSWRConfig()
@@ -29,24 +30,15 @@ export function SavingsGoals() {
     if (!confirm('¿Seguro que deseas eliminar esta meta? Todo el dinero acumulado en ella se reembolsará automáticamente a tu saldo.')) return
     setErrorMsg(null)
     try {
-      const res = await fetch(`/api/goals/${id}`, {
+      await apiMutate(`/api/goals/${id}`, {
         method: 'DELETE',
+        errorMessage: 'Error al eliminar meta',
       })
-      if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al eliminar meta')
-      }
-      
+
       // La meta se eliminó y el dinero se reembolsó, recargamos todo
-      await Promise.all([
-        mutate('/api/goals'),
-        mutate('/api/transactions'),
-        mutate('/api/summary'),
-        mutate('/api/summary/monthly'),
-        mutate('/api/summary/categories'),
-      ])
-    } catch (err: any) {
-      setErrorMsg(err.message)
+      await revalidateDashboard(mutate, ['/api/goals'])
+    } catch (err) {
+      setErrorMsg(errorMessageOf(err, 'Error al eliminar meta'))
     }
   }
 
@@ -61,26 +53,22 @@ export function SavingsGoals() {
         if (currentlyPinned.length >= 2) {
           // Unpin the first one
           const oldestPinned = currentlyPinned[0]
-          await fetch(`/api/goals/${oldestPinned.id}`, {
+          await apiMutate(`/api/goals/${oldestPinned.id}`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ is_pinned: 0 }),
+            body: { is_pinned: 0 },
+            errorMessage: 'Error al actualizar meta',
           })
         }
       }
 
-      const res = await fetch(`/api/goals/${goal.id}`, {
+      await apiMutate(`/api/goals/${goal.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_pinned: isPinning ? 1 : 0 }),
+        body: { is_pinned: isPinning ? 1 : 0 },
+        errorMessage: 'Error al actualizar meta',
       })
-      if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al actualizar meta')
-      }
       mutate('/api/goals')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(errorMessageOf(err, 'Error al actualizar meta'))
     }
   }
 
@@ -119,28 +107,23 @@ export function SavingsGoals() {
     setErrorMsg(null)
 
     try {
-      const res = await fetch('/api/goals', {
+      await apiMutate('/api/goals', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           name,
           target_amount: Number(targetAmount),
           deadline: deadline || null
-        })
+        },
+        errorMessage: 'Error al crear meta',
       })
-
-      if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al crear meta')
-      }
 
       await mutate('/api/goals')
       setIsAdding(false)
       setName('')
       setTargetAmount('')
       setDeadline('')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(errorMessageOf(err, 'Error al crear meta'))
     } finally {
       setSubmitting(false)
     }
@@ -153,29 +136,18 @@ export function SavingsGoals() {
     setErrorMsg(null)
 
     try {
-      const res = await fetch(`/api/goals/${goalId}/contribute`, {
+      await apiMutate(`/api/goals/${goalId}/contribute`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: Number(contributeAmount) })
+        body: { amount: Number(contributeAmount) },
+        errorMessage: 'Error al aportar a la meta',
       })
 
-      if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al aportar a la meta')
-      }
+      await revalidateDashboard(mutate, ['/api/goals'])
 
-      await Promise.all([
-        mutate('/api/goals'),
-        mutate('/api/transactions'),
-        mutate('/api/summary'),
-        mutate('/api/summary/monthly'),
-        mutate('/api/summary/categories'),
-      ])
-      
       setContributeGoalId(null)
       setContributeAmount('')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(errorMessageOf(err, 'Error al aportar a la meta'))
     } finally {
       setSubmitting(false)
     }
