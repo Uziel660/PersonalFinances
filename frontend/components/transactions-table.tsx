@@ -4,6 +4,8 @@ import { useState } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { AlertCircle, ArrowDownRight, ArrowUpRight, Trash2, Loader2 } from 'lucide-react'
 import { fetcher, formatCurrency, formatDate, type Transaction } from '@/lib/api'
+import { apiMutate, errorMessageOf } from '@/lib/http'
+import { revalidateDashboard } from '@/lib/revalidate'
 import { Button } from '@/components/ui/button'
 
 export function TransactionsTable() {
@@ -18,22 +20,14 @@ export function TransactionsTable() {
     setDeleteError(null)
 
     try {
-      const res = await fetch(`/api/transactions/${id}`, {
+      await apiMutate(`/api/transactions/${id}`, {
         method: 'DELETE',
+        errorMessage: 'No se pudo eliminar la transacción.',
       })
 
-      if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.error ?? 'No se pudo eliminar la transacción.')
-      }
-
-      await Promise.all([
-        mutate('/api/transactions'),
-        mutate('/api/summary'),
-        mutate('/api/summary/monthly'),
-      ])
+      await revalidateDashboard(mutate)
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Error al eliminar la transacción.')
+      setDeleteError(errorMessageOf(err, 'Error al eliminar la transacción.'))
     } finally {
       setDeletingId(null)
     }

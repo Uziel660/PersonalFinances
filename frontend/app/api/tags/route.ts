@@ -1,18 +1,7 @@
-import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { proxyGet } from '@/lib/proxy'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
-  try {
-    const res = await fetch(`${API_URL}/tags`, { cache: 'no-store' })
-    if (!res.ok) {
-      const errorBody = await res.json().catch(() => null)
-      return NextResponse.json({ error: errorBody?.error || 'Failed to fetch tags' }, { status: res.status })
-    }
-    const data = await res.json()
-    return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
-  }
+  return proxyGet('/tags', { errorMessage: 'Failed to fetch tags' })
 }

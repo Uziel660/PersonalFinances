@@ -4,8 +4,8 @@ import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Loader2, AlertCircle, Trash2 } from 'lucide-react'
 import { fetcher, type Category } from '@/lib/api'
-
-const inputClasses = 'w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/60'
+import { apiMutate, errorMessageOf } from '@/lib/http'
+import { inputClasses } from '@/lib/ui'
 
 export function CategorySelect({ value, onChange, type, required = false }: {
   value: string; onChange: (v: string) => void; type: 'income' | 'expense'; required?: boolean
@@ -24,18 +24,16 @@ export function CategorySelect({ value, onChange, type, required = false }: {
     if (!newName.trim()) return
     setLoading(true); setErrMsg('')
     try {
-      const res = await fetch('/api/categories', {
+      const cat = await apiMutate<Category>('/api/categories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newName.trim(), type, icon: type === 'income' ? 'ArrowUpRight' : 'ArrowDownRight' }),
+        body: { name: newName.trim(), type, icon: type === 'income' ? 'ArrowUpRight' : 'ArrowDownRight' },
+        errorMessage: 'Error',
       })
-      if (!res.ok) throw new Error((await res.json())?.error ?? 'Error')
-      const cat = await res.json()
       await mutate('/api/categories')
       onChange(String(cat.id))
       setIsCreating(false); setNewName('')
-    } catch (err: any) {
-      setErrMsg(err.message)
+    } catch (err) {
+      setErrMsg(errorMessageOf(err, 'Error'))
     } finally {
       setLoading(false)
     }
@@ -45,12 +43,11 @@ export function CategorySelect({ value, onChange, type, required = false }: {
     if (!confirm('¿Eliminar esta categoría?')) return
     setErrMsg('')
     try {
-      const res = await fetch(`/api/categories/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error((await res.json())?.error ?? 'Error')
+      await apiMutate(`/api/categories/${id}`, { method: 'DELETE', errorMessage: 'Error' })
       await mutate('/api/categories')
       if (Number(value) === id) onChange('')
-    } catch (err: any) {
-      setErrMsg(err.message)
+    } catch (err) {
+      setErrMsg(errorMessageOf(err, 'Error'))
     }
   }
 

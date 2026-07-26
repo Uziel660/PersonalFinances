@@ -2,9 +2,9 @@ import { useState, useCallback } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
 import { CategorySelect } from './category-select'
-
-const inputClasses =
-  'w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60'
+import { apiMutate, errorMessageOf } from '@/lib/http'
+import { revalidateDashboard } from '@/lib/revalidate'
+import { inputClasses } from '@/lib/ui'
 
 export function TransactionForm() {
   const { mutate } = useSWRConfig()
@@ -24,31 +24,20 @@ export function TransactionForm() {
     setErrorMessage('')
 
     try {
-      const res = await fetch('/api/transactions', {
+      await apiMutate('/api/transactions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: {
           description: description.trim(),
           amount_decimal: Number.parseFloat(amount),
           type,
           category_id: Number(categoryId),
           tags: tags.trim() || null,
           date,
-        }),
+        },
+        errorMessage: 'No se pudo guardar la transacción.',
       })
 
-      if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.error ?? 'No se pudo guardar la transacción.')
-      }
-
-      // Refresh all dashboard data
-      await Promise.all([
-        mutate('/api/transactions'),
-        mutate('/api/summary'),
-        mutate('/api/summary/monthly'),
-        mutate('/api/summary/categories'),
-      ])
+      await revalidateDashboard(mutate)
 
       setDescription('')
       setTags('')
@@ -58,7 +47,7 @@ export function TransactionForm() {
       setTimeout(() => setStatus('idle'), 2500)
     } catch (err) {
       setStatus('error')
-      setErrorMessage(err instanceof Error ? err.message : 'Error de conexión.')
+      setErrorMessage(errorMessageOf(err, 'Error de conexión.'))
     }
   }, [description, amount, type, categoryId, tags, date, mutate])
 

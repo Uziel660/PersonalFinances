@@ -4,23 +4,9 @@ import { useState, useEffect } from "react"
 import { X, DollarSign, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import useSWR from "swr"
-
-interface Category {
-  id: number
-  name: string
-  type: "income" | "expense"
-  icon?: string
-}
-
-interface Transaction {
-  id: number
-  amount_decimal: number
-  type: "income" | "expense"
-  description: string
-  date: string
-  category_id: number
-  tags?: string
-}
+import { fetcher, type Category, type Transaction } from "@/lib/api"
+import { apiMutate, errorMessageOf } from "@/lib/http"
+import { modalInputClasses as inputClasses, modalLabelClasses as labelClasses } from "@/lib/ui"
 
 interface EditTransactionModalProps {
   transaction: Transaction | null
@@ -29,12 +15,6 @@ interface EditTransactionModalProps {
   onSaved: () => void
 }
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json())
-
-const inputClasses =
-  "w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring/60 focus:outline-none focus:ring-2 focus:ring-ring/30"
-
-const labelClasses = "block text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1.5"
 
 export function EditTransactionModal({
   transaction,
@@ -42,6 +22,7 @@ export function EditTransactionModal({
   onClose,
   onSaved,
 }: EditTransactionModalProps) {
+
   const [amount, setAmount] = useState("")
   const [description, setDescription] = useState("")
   const [categoryId, setCategoryId] = useState("")
@@ -73,23 +54,22 @@ export function EditTransactionModal({
     setIsSaving(true)
     setError(null)
     try {
-      const res = await fetch(`/api/transactions/${transaction.id}`, {
+      await apiMutate(`/api/transactions/${transaction.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: {
           amount_decimal: parseFloat(amount),
           description,
           category_id: parseInt(categoryId),
           type,
           date,
           tags,
-        }),
+        },
+        errorMessage: "No se pudo guardar los cambios",
       })
-      if (!res.ok) throw new Error("No se pudo guardar los cambios")
       onSaved()
       onClose()
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error inesperado")
+      setError(errorMessageOf(err, "Error inesperado"))
     } finally {
       setIsSaving(false)
     }

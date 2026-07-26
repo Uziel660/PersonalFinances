@@ -1,26 +1,13 @@
 import { NextResponse } from 'next/server'
-import { API_URL } from '@/lib/config'
+import { proxyGet, proxyMutation, searchParamsOf } from '@/lib/proxy'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(request: Request) {
-  const { searchParams } = new URL(request.url)
-
-  const backendUrl = new URL(`${API_URL}/transactions`)
-  searchParams.forEach((value, key) => {
-    backendUrl.searchParams.append(key, value)
+  return proxyGet('/transactions', {
+    searchParams: searchParamsOf(request),
+    errorMessage: 'Failed to fetch transactions',
   })
-
-  try {
-    const res = await fetch(backendUrl.toString(), { cache: 'no-store' })
-    if (!res.ok) {
-      return NextResponse.json({ error: 'Failed to fetch transactions' }, { status: res.status })
-    }
-    const data = await res.json()
-    return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
-  }
 }
 
 export async function POST(request: Request) {
@@ -42,29 +29,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Datos de transacción inválidos' }, { status: 400 })
     }
 
-    const res = await fetch(`${API_URL}/transactions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        description: description?.trim() || null,
+    return await proxyMutation('POST', '/transactions', {
+      body: {
+        description: description.trim() || null,
         amount: amount_decimal,
         type,
         category_id,
         tags: tags?.trim() || null,
         date,
-      }),
+      },
+      errorMessage: 'Failed to save transaction',
+      successStatus: 201,
     })
-
-    if (!res.ok) {
-      const errorBody = await res.json().catch(() => null)
-      return NextResponse.json(
-        { error: errorBody?.error || 'Failed to save transaction' },
-        { status: res.status }
-      )
-    }
-
-    const data = await res.json()
-    return NextResponse.json(data, { status: 201 })
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 })
   }

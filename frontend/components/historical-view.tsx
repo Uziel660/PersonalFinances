@@ -14,12 +14,11 @@ import {
   Pencil,
 } from "lucide-react"
 import { fetcher, formatCurrency, formatDate, type Category, type Transaction, type PaginatedResponse } from "@/lib/api"
+import { apiMutate, errorMessageOf } from "@/lib/http"
+import { inputClasses } from "@/lib/ui"
 import { DateRangePicker } from "./date-range-picker"
 import { SearchAndPagination } from "./search-pagination"
 import { EditTransactionModal } from "./edit-transaction-modal"
-
-const inputClasses =
-  "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
 
 export function HistoricalView() {
   const { mutate } = useSWRConfig()
@@ -92,11 +91,13 @@ export function HistoricalView() {
     setDeletingId(id)
     setDeleteError(null)
     try {
-      const res = await fetch(`/api/transactions/${id}`, { method: "DELETE" })
-      if (!res.ok) throw new Error("No se pudo eliminar la transacción")
+      await apiMutate(`/api/transactions/${id}`, {
+        method: "DELETE",
+        errorMessage: "No se pudo eliminar la transacción",
+      })
       await Promise.all([mutate(url), mutate(rangeUrl)])
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Error al eliminar")
+      setDeleteError(errorMessageOf(err, "Error al eliminar"))
     } finally {
       setDeletingId(null)
     }

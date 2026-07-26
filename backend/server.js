@@ -17,6 +17,18 @@ const cors = require('cors');
 const db = require('./database');
 console.log("BASE DE DATOS EN USO:", require('path').resolve(__dirname, 'database.sqlite'));
 const { backupDatabaseToDrive, getLastBackupStatus } = require('./driveBackup');
+const {
+  sendError,
+  sendNotFound,
+  toCents,
+  fromCents,
+  toISODate,
+  todayISO,
+  buildTransactionFilters,
+  mapCategorySummaryRow,
+  summarizeTotals,
+  findSavingsCategoryId,
+} = require('./utils');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -97,9 +109,7 @@ app.get('/api/categories', (req, res) => {
   const sql = 'SELECT id, name, type, icon, budget_limit FROM categories ORDER BY name ASC;';
 
   db.all(sql, [], (err, rows) => {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
     res.status(200).json(rows);
   });
 });
@@ -122,9 +132,7 @@ app.post('/api/categories', (req, res) => {
   const sql = 'INSERT INTO categories (name, type, icon) VALUES (?, ?, ?);';
 
   db.run(sql, [name, type, icon || null], function (err) {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
     // "this.lastID" contiene el id autogenerado por SQLite.
     res.status(201).json({ id: this.lastID, name, type, icon: icon || null });
   });
@@ -147,10 +155,10 @@ app.delete('/api/categories/:id', (req, res) => {
           error: 'No se puede eliminar la categoría porque tiene transacciones asociadas.',
         });
       }
-      return res.status(500).json({ error: err.message });
+      return sendError(res, err);
     }
     if (this.changes === 0) {
-      return res.status(404).json({ error: `No existe una categoría con id ${id}.` });
+      return sendNotFound(res, `No existe una categoría con id ${id}.`);
     }
     res.status(200).json({ message: `Categoría ${id} eliminada correctamente.` });
   });
@@ -166,16 +174,14 @@ app.put('/api/categories/:id', (req, res) => {
   const { budget_limit } = req.body;
 
   // Convert to cents if it's a number, otherwise null
-  const limitInCents = typeof budget_limit === 'number' ? Math.round(budget_limit * 100) : null;
+  const limitInCents = typeof budget_limit === 'number' ? toCents(budget_limit) : null;
 
   const sql = 'UPDATE categories SET budget_limit = ? WHERE id = ?;';
 
   db.run(sql, [limitInCents, id], function (err) {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
     if (this.changes === 0) {
-      return res.status(404).json({ error: `No existe una categoría con id ${id}.` });
+      return sendNotFound(res, `No existe una categoría con id ${id}.`);
     }
     res.status(200).json({ message: `Límite de categoría ${id} actualizado correctamente.` });
   });
@@ -184,6 +190,21 @@ app.put('/api/categories/:id', (req, res) => {
 // =======================================================================
 // RUTAS: TRANSACTIONS
 // =======================================================================
+
+// Origen y proyección compartidos por el listado (paginado o no) de
+// transacciones: se usan junto a los filtros de buildTransactionFilters().
+const TRANSACTIONS_FROM_SQL = `
+    FROM transactions t
+    INNER JOIN categories c ON c.id = t.category_id
+    WHERE 1 = 1
+  `;
+
+const TRANSACTIONS_SELECT_SQL = `
+    SELECT
+      t.id, t.amount, (t.amount / 100.0) AS amount_decimal, t.type,
+      t.description, t.tags, t.date,
+      c.id AS category_id, c.name AS category_name, c.icon AS category_icon
+  `;
 
 /**
  * GET /api/transactions
@@ -198,37 +219,8 @@ app.put('/api/categories/:id', (req, res) => {
 app.get('/api/transactions', (req, res) => {
   const { type, category_id, year, month, tags, search, page, limit } = req.query;
 
-  let baseSql = `
-    FROM transactions t
-    INNER JOIN categories c ON c.id = t.category_id
-    WHERE 1 = 1
-  `;
-  const params = [];
-
-  if (type) {
-    baseSql += ' AND t.type = ?';
-    params.push(type);
-  }
-  if (category_id) {
-    baseSql += ' AND t.category_id = ?';
-    params.push(category_id);
-  }
-  if (year) {
-    baseSql += " AND strftime('%Y', t.date) = ?";
-    params.push(year);
-  }
-  if (month) {
-    baseSql += " AND strftime('%m', t.date) = ?";
-    params.push(month);
-  }
-  if (tags) {
-    baseSql += " AND t.tags LIKE ?";
-    params.push(`%${tags}%`);
-  }
-  if (search) {
-    baseSql += " AND (t.description LIKE ? OR t.tags LIKE ?)";
-    params.push(`%${search}%`, `%${search}%`);
-  }
+  const { clause, params } = buildTransactionFilters({ type, category_id, year, month, tags, search });
+  const baseSql = `${TRANSACTIONS_FROM_SQL}${clause}`;
 
   // If page and limit are provided, return paginated object, else return array (retro-compatibility)
   if (page && limit) {
@@ -239,13 +231,10 @@ app.get('/api/transactions', (req, res) => {
     // Get total count first
     const countSql = `SELECT COUNT(*) as count ${baseSql}`;
     db.get(countSql, params, (errCount, rowCount) => {
-      if (errCount) return res.status(500).json({ error: errCount.message });
+      if (errCount) return sendError(res, errCount);
 
-      let dataSql = `
-        SELECT
-          t.id, t.amount, (t.amount / 100.0) AS amount_decimal, t.type,
-          t.description, t.tags, t.date,
-          c.id AS category_id, c.name AS category_name, c.icon AS category_icon
+      const dataSql = `
+        ${TRANSACTIONS_SELECT_SQL}
         ${baseSql}
         ORDER BY t.date DESC, t.id DESC
         LIMIT ? OFFSET ?;
@@ -253,7 +242,7 @@ app.get('/api/transactions', (req, res) => {
       const dataParams = [...params, limitNum, offsetNum];
 
       db.all(dataSql, dataParams, (errData, rows) => {
-        if (errData) return res.status(500).json({ error: errData.message });
+        if (errData) return sendError(res, errData);
         res.status(200).json({
           data: rows,
           total: rowCount.count,
@@ -264,16 +253,13 @@ app.get('/api/transactions', (req, res) => {
     });
   } else {
     // Retro-compatible exact behavior
-    let sql = `
-      SELECT
-        t.id, t.amount, (t.amount / 100.0) AS amount_decimal, t.type,
-        t.description, t.tags, t.date,
-        c.id AS category_id, c.name AS category_name, c.icon AS category_icon
+    const sql = `
+      ${TRANSACTIONS_SELECT_SQL}
       ${baseSql}
       ORDER BY t.date DESC, t.id DESC;
     `;
     db.all(sql, params, (err, rows) => {
-      if (err) return res.status(500).json({ error: err.message });
+      if (err) return sendError(res, err);
       res.status(200).json(rows);
     });
   }
@@ -286,7 +272,8 @@ app.get('/api/transactions', (req, res) => {
 app.get('/api/transactions/export', (req, res) => {
   const { type, category_id, year, month, tags } = req.query;
 
-  let sql = `
+  const { clause, params } = buildTransactionFilters({ type, category_id, year, month, tags });
+  const sql = `
     SELECT
       t.date,
       t.description,
@@ -294,39 +281,12 @@ app.get('/api/transactions/export', (req, res) => {
       c.name AS category_name,
       t.type,
       (t.amount / 100.0) AS amount_decimal
-    FROM transactions t
-    INNER JOIN categories c ON c.id = t.category_id
-    WHERE 1 = 1
+    ${TRANSACTIONS_FROM_SQL}${clause}
+    ORDER BY t.date DESC, t.id DESC;
   `;
-  const params = [];
-
-  if (type) {
-    sql += ' AND t.type = ?';
-    params.push(type);
-  }
-  if (category_id) {
-    sql += ' AND t.category_id = ?';
-    params.push(category_id);
-  }
-  if (year) {
-    sql += " AND strftime('%Y', t.date) = ?";
-    params.push(year);
-  }
-  if (month) {
-    sql += " AND strftime('%m', t.date) = ?";
-    params.push(month);
-  }
-  if (tags) {
-    sql += " AND t.tags LIKE ?";
-    params.push(`%${tags}%`);
-  }
-
-  sql += ' ORDER BY t.date DESC, t.id DESC;';
 
   db.all(sql, params, (err, rows) => {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
 
     const csvLines = [];
     // Header
@@ -362,27 +322,11 @@ app.get('/api/summary', (req, res) => {
   `;
 
   db.all(sql, [], (err, rows) => {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
 
     // rows llega como algo tipo: [{ type: 'income', total_cents: 150000 }, { type: 'expense', total_cents: 45000 }]
-    // Si no hay transacciones de un tipo, simplemente no aparece la fila, por eso usamos valores por defecto en 0.
-    const totals = { income: 0, expense: 0 };
-
-    rows.forEach((row) => {
-      totals[row.type] = row.total_cents;
-    });
-
-    const totalIncome = totals.income / 100;
-    const totalExpense = totals.expense / 100;
-    const balance = totalIncome - totalExpense;
-
-    res.status(200).json({
-      total_income: totalIncome,
-      total_expense: totalExpense,
-      balance: balance,
-    });
+    // Si no hay transacciones de un tipo, simplemente no aparece la fila, por eso summarizeTotals usa 0 por defecto.
+    res.status(200).json(summarizeTotals(rows));
   });
 });
 
@@ -403,14 +347,12 @@ app.get('/api/summary/monthly', (req, res) => {
   `;
 
   db.all(sql, [], (err, rows) => {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
 
     const monthlySummary = rows.map((row) => ({
       month: row.month,
-      income: row.income_cents / 100,
-      expense: row.expense_cents / 100,
+      income: fromCents(row.income_cents),
+      expense: fromCents(row.expense_cents),
     }));
 
     res.status(200).json(monthlySummary);
@@ -433,10 +375,9 @@ app.get('/api/summary/range', (req, res) => {
   `;
   
   db.all(summarySql, [start, end], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
-    
-    const totals = { income: 0, expense: 0 };
-    rows.forEach((r) => { totals[r.type] = r.total_cents; });
+    if (err) return sendError(res, err);
+
+    const totals = summarizeTotals(rows);
 
     const categorySql = `
       SELECT c.id, c.name, c.icon, c.budget_limit, SUM(t.amount) AS total_cents
@@ -448,19 +389,11 @@ app.get('/api/summary/range', (req, res) => {
     `;
 
     db.all(categorySql, [start, end], (errCat, catRows) => {
-      if (errCat) return res.status(500).json({ error: errCat.message });
-
-      const categories = catRows.map(r => ({
-        id: r.id, name: r.name, icon: r.icon,
-        amount: r.total_cents / 100,
-        budget_limit: r.budget_limit !== null ? r.budget_limit / 100 : null
-      }));
+      if (errCat) return sendError(res, errCat);
 
       res.status(200).json({
-        total_income: totals.income / 100,
-        total_expense: totals.expense / 100,
-        balance: (totals.income - totals.expense) / 100,
-        categories
+        ...totals,
+        categories: catRows.map(mapCategorySummaryRow)
       });
     });
   });
@@ -509,19 +442,9 @@ app.get('/api/summary/categories', (req, res) => {
   `;
 
   db.all(sql, params, (err, rows) => {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
 
-    const categorySummary = rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      icon: row.icon,
-      amount: row.total_cents / 100,
-      budget_limit: row.budget_limit !== null ? row.budget_limit / 100 : null,
-    }));
-
-    res.status(200).json(categorySummary);
+    res.status(200).json(rows.map(mapCategorySummaryRow));
   });
 });
 
@@ -554,7 +477,7 @@ app.post('/api/transactions', (req, res) => {
   }
 
   // Conversión a centavos (INTEGER) para precisión exacta.
-  const amountInCents = Math.round(Number(amount) * 100);
+  const amountInCents = toCents(amount);
 
   const sql = `
     INSERT INTO transactions (amount, type, category_id, description, tags, date)
@@ -562,14 +485,12 @@ app.post('/api/transactions', (req, res) => {
   `;
 
   db.run(sql, [amountInCents, type, category_id, description || null, tags || null, date], function (err) {
-    if (err) {
-      // Error típico aquí: FOREIGN KEY constraint failed (category_id inexistente).
-      return res.status(400).json({ error: err.message });
-    }
+    // Error típico aquí: FOREIGN KEY constraint failed (category_id inexistente).
+    if (err) return sendError(res, err, 400);
     res.status(201).json({
       id: this.lastID,
       amount: amountInCents,
-      amount_decimal: amountInCents / 100,
+      amount_decimal: fromCents(amountInCents),
       type,
       category_id,
       description: description || null,
@@ -594,7 +515,7 @@ app.put('/api/transactions/:id', (req, res) => {
     return res.status(400).json({ error: 'Campos requeridos faltantes.' });
   }
 
-  const amountInCents = Math.round(Number(amount) * 100);
+  const amountInCents = toCents(amount);
   const sql = `
     UPDATE transactions 
     SET amount = ?, category_id = ?, description = ?, tags = ?, date = ?
@@ -602,8 +523,8 @@ app.put('/api/transactions/:id', (req, res) => {
   `;
 
   db.run(sql, [amountInCents, category_id, description || null, tags || null, date, id], function (err) {
-    if (err) return res.status(500).json({ error: err.message });
-    if (this.changes === 0) return res.status(404).json({ error: 'Transacción no encontrada.' });
+    if (err) return sendError(res, err);
+    if (this.changes === 0) return sendNotFound(res, 'Transacción no encontrada.');
     res.status(200).json({ message: 'Actualizado correctamente.' });
     scheduleBackup();
   });
@@ -616,7 +537,7 @@ app.put('/api/transactions/:id', (req, res) => {
 app.get('/api/tags', (req, res) => {
   const sql = 'SELECT tags FROM transactions WHERE tags IS NOT NULL AND tags != "";';
   db.all(sql, [], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     
     const uniqueTags = new Set();
     rows.forEach(row => {
@@ -639,11 +560,9 @@ app.delete('/api/transactions/:id', (req, res) => {
   const sql = 'DELETE FROM transactions WHERE id = ?;';
 
   db.run(sql, [id], function (err) {
-    if (err) {
-      return res.status(500).json({ error: err.message });
-    }
+    if (err) return sendError(res, err);
     if (this.changes === 0) {
-      return res.status(404).json({ error: `No existe una transacción con id ${id}.` });
+      return sendNotFound(res, `No existe una transacción con id ${id}.`);
     }
     res.status(200).json({ message: `Transacción ${id} eliminada correctamente.` });
 
@@ -678,7 +597,7 @@ app.get('/api/subscriptions', (req, res) => {
     ORDER BY s.next_date ASC;
   `;
   db.all(sql, [], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     res.status(200).json(rows);
   });
 });
@@ -693,13 +612,13 @@ app.post('/api/subscriptions', (req, res) => {
     return res.status(400).json({ error: 'Todos los campos son obligatorios.' });
   }
 
-  const amountInCents = Math.round(Number(amount) * 100);
+  const amountInCents = toCents(amount);
   const sql = `
     INSERT INTO subscriptions (name, amount, type, category_id, frequency, next_date)
     VALUES (?, ?, ?, ?, ?, ?);
   `;
   db.run(sql, [name, amountInCents, type, category_id, frequency, next_date], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     res.status(201).json({ id: this.lastID });
   });
 });
@@ -712,7 +631,7 @@ app.put('/api/subscriptions/:id', (req, res) => {
   const { active } = req.body;
   const sql = 'UPDATE subscriptions SET active = ? WHERE id = ?;';
   db.run(sql, [active ? 1 : 0, req.params.id], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     res.status(200).json({ message: 'Actualizado' });
   });
 });
@@ -724,7 +643,7 @@ app.put('/api/subscriptions/:id', (req, res) => {
 app.delete('/api/subscriptions/:id', (req, res) => {
   const sql = 'DELETE FROM subscriptions WHERE id = ?;';
   db.run(sql, [req.params.id], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     res.status(200).json({ message: 'Eliminado' });
   });
 });
@@ -734,11 +653,11 @@ app.delete('/api/subscriptions/:id', (req, res) => {
  * Procesa las suscripciones pendientes y genera transacciones.
  */
 app.post('/api/subscriptions/process', (req, res) => {
-  const today = new Date().toISOString().split('T')[0];
-  
+  const today = todayISO();
+
   const selectSql = 'SELECT * FROM subscriptions WHERE active = 1 AND next_date <= ?;';
   db.all(selectSql, [today], (err, subs) => {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     if (subs.length === 0) return res.status(200).json({ processed: 0 });
 
     let processedCount = 0;
@@ -764,8 +683,8 @@ app.post('/api/subscriptions/process', (req, res) => {
           else if (sub.frequency === 'weekly') dateObj.setDate(dateObj.getDate() + 7);
           else if (sub.frequency === 'biweekly') dateObj.setDate(dateObj.getDate() + 14);
           
-          const newNextDate = dateObj.toISOString().split('T')[0];
-          
+          const newNextDate = toISODate(dateObj);
+
           const updateSql = 'UPDATE subscriptions SET next_date = ? WHERE id = ?;';
           db.run(updateSql, [newNextDate, sub.id]);
           processedCount++;
@@ -792,13 +711,13 @@ app.post('/api/subscriptions/process', (req, res) => {
 app.get('/api/goals', (req, res) => {
   const sql = 'SELECT * FROM savings_goals ORDER BY deadline ASC;';
   db.all(sql, [], (err, rows) => {
-    if (err) return res.status(500).json({ error: err.message });
-    
+    if (err) return sendError(res, err);
+
     // Transform to decimal before sending to frontend
     const goals = rows.map(r => ({
       ...r,
-      target_amount_decimal: r.target_amount / 100,
-      current_amount_decimal: r.current_amount / 100
+      target_amount_decimal: fromCents(r.target_amount),
+      current_amount_decimal: fromCents(r.current_amount)
     }));
     res.status(200).json(goals);
   });
@@ -814,10 +733,10 @@ app.post('/api/goals', (req, res) => {
     return res.status(400).json({ error: 'Faltan campos obligatorios' });
   }
 
-  const targetCents = Math.round(Number(target_amount) * 100);
+  const targetCents = toCents(target_amount);
   const sql = 'INSERT INTO savings_goals (name, target_amount, icon, deadline) VALUES (?, ?, ?, ?)';
   db.run(sql, [name, targetCents, icon || null, deadline || null], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     res.status(201).json({ id: this.lastID });
   });
 });
@@ -836,7 +755,7 @@ app.put('/api/goals/:id', (req, res) => {
 
   const sql = 'UPDATE savings_goals SET is_pinned = ? WHERE id = ?';
   db.run(sql, [is_pinned ? 1 : 0, goalId], function(err) {
-    if (err) return res.status(500).json({ error: err.message });
+    if (err) return sendError(res, err);
     res.status(200).json({ message: 'Meta actualizada' });
   });
 });
@@ -849,26 +768,23 @@ app.delete('/api/goals/:id', (req, res) => {
   const goalId = req.params.id;
 
   db.get('SELECT name, current_amount FROM savings_goals WHERE id = ?', [goalId], (err, goal) => {
-    if (err) return res.status(500).json({ error: err.message });
-    if (!goal) return res.status(404).json({ error: 'Meta no encontrada' });
+    if (err) return sendError(res, err);
+    if (!goal) return sendNotFound(res, 'Meta no encontrada');
 
     const refundAmount = goal.current_amount;
 
     if (refundAmount > 0) {
-      db.get("SELECT id FROM categories WHERE name = 'Ahorro'", (errCat, cat) => {
-        if (errCat || !cat) {
-          return res.status(500).json({ error: 'Categoría Ahorro no encontrada para reembolso' });
-        }
-        
-        const categoryId = cat.id;
-        const today = new Date().toISOString().split('T')[0];
+      findSavingsCategoryId(db, (errCat, categoryId) => {
+        if (errCat) return sendError(res, errCat);
+
+        const today = todayISO();
 
         db.run('BEGIN TRANSACTION');
 
         db.run('DELETE FROM savings_goals WHERE id = ?', [goalId], (err3) => {
           if (err3) {
             db.run('ROLLBACK');
-            return res.status(500).json({ error: err3.message });
+            return sendError(res, err3);
           }
 
           const txSql = `
@@ -879,7 +795,7 @@ app.delete('/api/goals/:id', (req, res) => {
           db.run(txSql, [refundAmount, categoryId, desc, today], (err4) => {
             if (err4) {
               db.run('ROLLBACK');
-              return res.status(500).json({ error: err4.message });
+              return sendError(res, err4);
             }
 
             db.run('COMMIT');
@@ -889,7 +805,7 @@ app.delete('/api/goals/:id', (req, res) => {
       });
     } else {
       db.run('DELETE FROM savings_goals WHERE id = ?', [goalId], (err2) => {
-        if (err2) return res.status(500).json({ error: err2.message });
+        if (err2) return sendError(res, err2);
         res.status(200).json({ message: 'Meta eliminada' });
       });
     }
@@ -908,17 +824,16 @@ app.post('/api/goals/:id/contribute', (req, res) => {
     return res.status(400).json({ error: 'Monto inválido' });
   }
 
-  const amountCents = Math.round(Number(amount) * 100);
-  const today = new Date().toISOString().split('T')[0];
+  const amountCents = toCents(amount);
+  const today = todayISO();
 
   // Necesitamos el id de la categoría "Ahorro"
-  db.get("SELECT id FROM categories WHERE name = 'Ahorro'", (err, cat) => {
-    if (err || !cat) return res.status(500).json({ error: 'Categoría Ahorro no encontrada' });
-    const categoryId = cat.id;
+  findSavingsCategoryId(db, (err, categoryId) => {
+    if (err) return sendError(res, err);
 
     // Obtener nombre de la meta para la descripción de la transacción
     db.get("SELECT name FROM savings_goals WHERE id = ?", [goalId], (err2, goal) => {
-      if (err2 || !goal) return res.status(404).json({ error: 'Meta no encontrada' });
+      if (err2 || !goal) return sendNotFound(res, 'Meta no encontrada');
 
       // Iniciar "transacción" manual en sqlite (muy básico)
       db.run('BEGIN TRANSACTION');
@@ -933,7 +848,7 @@ app.post('/api/goals/:id/contribute', (req, res) => {
       db.run(updateGoalSql, [amountCents, amountCents, goalId], (err3) => {
         if (err3) {
           db.run('ROLLBACK');
-          return res.status(500).json({ error: err3.message });
+          return sendError(res, err3);
         }
 
         // 2. Crear gasto asociado
@@ -945,7 +860,7 @@ app.post('/api/goals/:id/contribute', (req, res) => {
         db.run(txSql, [amountCents, categoryId, desc, today], (err4) => {
           if (err4) {
             db.run('ROLLBACK');
-            return res.status(500).json({ error: err4.message });
+            return sendError(res, err4);
           }
 
           db.run('COMMIT');
