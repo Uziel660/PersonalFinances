@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { AlertCircle, ArrowDownRight, ArrowUpRight, Trash2, Loader2 } from 'lucide-react'
-import { fetcher, formatCurrency, formatDate, type Transaction } from '@/lib/api'
+import { fetcher, formatCurrency, formatDate, readErrorMessage, type Transaction } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 
 export function TransactionsTable() {
@@ -23,8 +23,7 @@ export function TransactionsTable() {
       })
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        throw new Error(body?.error ?? 'No se pudo eliminar la transacción.')
+        throw new Error(await readErrorMessage(res, 'No se pudo eliminar la transacción.'))
       }
 
       await Promise.all([
@@ -65,7 +64,7 @@ export function TransactionsTable() {
       {error ? (
         <div className="flex items-center justify-center gap-2 p-8 text-sm text-destructive">
           <AlertCircle className="size-4" aria-hidden="true" />
-          No se pudo cargar el historial. Verifica tu conexión.
+          No se pudo cargar el historial: {error instanceof Error ? error.message : 'error desconocido'}
         </div>
       ) : isLoading || !data ? (
         <div className="flex flex-col gap-3 p-5">

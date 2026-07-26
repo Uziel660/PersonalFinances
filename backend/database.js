@@ -38,10 +38,13 @@ const db = new sqlite3.Database(DB_PATH, (err) => {
  */
 db.run('PRAGMA foreign_keys = ON;', (err) => {
   if (err) {
-    console.error('❌ No se pudo activar foreign_keys:', err.message);
-  } else {
-    console.log('🔒 PRAGMA foreign_keys = ON aplicado correctamente.');
+    console.error(
+      '❌ No se pudo activar foreign_keys, la integridad referencial no está garantizada:',
+      err.message
+    );
+    process.exit(1);
   }
+  console.log('🔒 PRAGMA foreign_keys = ON aplicado correctamente.');
 });
 
 /**
@@ -56,6 +59,15 @@ db.run('PRAGMA journal_mode=WAL;', (err) => {
     console.log('⚡ PRAGMA journal_mode=WAL aplicado correctamente.');
   }
 });
+
+/**
+ * Un esquema incompleto deja al servidor respondiendo 500 en cada ruta, así
+ * que se aborta el arranque en lugar de continuar en un estado inconsistente.
+ */
+function failFatal(action, err) {
+  console.error(`❌ Error fatal al ${action}:`, err.message);
+  process.exit(1);
+}
 
 /**
  * Definición del esquema.
@@ -79,30 +91,45 @@ db.serialize(() => {
       budget_limit INTEGER
     );
   `, (err) => {
-    if (!err) {
-      db.get('SELECT COUNT(*) AS count FROM categories', (err, row) => {
-        if (!err && row && row.count === 0) {
-          const stmt = db.prepare('INSERT INTO categories (id, name, type, icon) VALUES (?, ?, ?, ?)');
-          const defaultCategories = [
-            [1, 'Alimentación', 'expense', 'Utensils'],
-            [2, 'Transporte', 'expense', 'Car'],
-            [3, 'Vivienda', 'expense', 'Home'],
-            [4, 'Entretenimiento', 'expense', 'Tv'],
-            [5, 'Salud', 'expense', 'Activity'],
-            [6, 'Salario', 'income', 'DollarSign'],
-            [7, 'Freelance', 'income', 'Briefcase'],
-            [8, 'Inversiones', 'income', 'TrendingUp'],
-            [9, 'Ahorro', 'expense', 'PiggyBank']
-          ];
-          for (const cat of defaultCategories) {
-            stmt.run(cat);
-          }
-          stmt.finalize(() => {
-            console.log('🌱 Categorías por defecto sembradas en SQLite.');
+    if (err) {
+      failFatal('crear la tabla categories', err);
+      return;
+    }
+
+    db.get('SELECT COUNT(*) AS count FROM categories', (countErr, row) => {
+      if (countErr) {
+        failFatal('contar las categorías existentes', countErr);
+        return;
+      }
+      if (row && row.count === 0) {
+        const stmt = db.prepare('INSERT INTO categories (id, name, type, icon) VALUES (?, ?, ?, ?)');
+        const defaultCategories = [
+          [1, 'Alimentación', 'expense', 'Utensils'],
+          [2, 'Transporte', 'expense', 'Car'],
+          [3, 'Vivienda', 'expense', 'Home'],
+          [4, 'Entretenimiento', 'expense', 'Tv'],
+          [5, 'Salud', 'expense', 'Activity'],
+          [6, 'Salario', 'income', 'DollarSign'],
+          [7, 'Freelance', 'income', 'Briefcase'],
+          [8, 'Inversiones', 'income', 'TrendingUp'],
+          [9, 'Ahorro', 'expense', 'PiggyBank']
+        ];
+        for (const cat of defaultCategories) {
+          stmt.run(cat, (insertErr) => {
+            if (insertErr) {
+              console.error(`❌ No se pudo sembrar la categoría "${cat[1]}":`, insertErr.message);
+            }
           });
         }
-      });
-    }
+        stmt.finalize((finalizeErr) => {
+          if (finalizeErr) {
+            failFatal('sembrar las categorías por defecto', finalizeErr);
+            return;
+          }
+          console.log('🌱 Categorías por defecto sembradas en SQLite.');
+        });
+      }
+    });
   });
 
   // ------------------------------------------------------------------
@@ -134,7 +161,9 @@ db.serialize(() => {
         ON DELETE RESTRICT
         ON UPDATE CASCADE
     );
-  `);
+  `, (err) => {
+    if (err) failFatal('crear la tabla transactions', err);
+  });
 
   // ------------------------------------------------------------------
   // Tabla: subscriptions
@@ -151,7 +180,9 @@ db.serialize(() => {
       active      INTEGER NOT NULL DEFAULT 1,
       FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT
     );
-  `);
+  `, (err) => {
+    if (err) failFatal('crear la tabla subscriptions', err);
+  });
 
   // ------------------------------------------------------------------
   // Tabla: savings_goals
@@ -167,10 +198,17 @@ db.serialize(() => {
       is_pinned     INTEGER DEFAULT 0
     );
   `, (err) => {
-    if (!err) {
-      // Intentar agregar la columna por si la tabla ya existía sin ella (ignorar error si ya existe)
-      db.run('ALTER TABLE savings_goals ADD COLUMN is_pinned INTEGER DEFAULT 0;', () => {});
+    if (err) {
+      failFatal('crear la tabla savings_goals', err);
+      return;
     }
+    // La tabla puede existir de una versión anterior sin la columna: el único
+    // error aceptable aquí es que la columna ya exista.
+    db.run('ALTER TABLE savings_goals ADD COLUMN is_pinned INTEGER DEFAULT 0;', (alterErr) => {
+      if (alterErr && !alterErr.message.includes('duplicate column name')) {
+        failFatal('añadir la columna is_pinned a savings_goals', alterErr);
+      }
+    });
   });
 
   // ------------------------------------------------------------------
@@ -178,11 +216,15 @@ db.serialize(() => {
   // ------------------------------------------------------------------
   // Acelera filtros por fecha (ORDER BY date DESC) y filtros por
   // año/mes con strftime que escanean la columna date.
-  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date DESC);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date DESC);', (err) => {
+    if (err) console.error('❌ No se pudo crear idx_transactions_date:', err.message);
+  });
 
   // Acelera filtros combinados de tipo + categoría, los más frecuentes
   // en la vista del histórico.
-  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_type_cat ON transactions(type, category_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_type_cat ON transactions(type, category_id);', (err) => {
+    if (err) console.error('❌ No se pudo crear idx_transactions_type_cat:', err.message);
+  });
 });
 
 module.exports = db;

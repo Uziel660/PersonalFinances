@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { API_URL } from '@/lib/config'
+import { proxyError, readBackendError } from '@/lib/proxy'
 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -7,13 +8,14 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const res = await fetch(`${API_URL}/goals/${id}`, {
       method: 'DELETE',
     })
-    const data = await res.json()
     if (!res.ok) {
-      return NextResponse.json({ error: data.error || 'Failed to delete goal' }, { status: res.status })
+      return NextResponse.json({ error: await readBackendError(res, 'Failed to delete goal') }, { status: res.status })
     }
+
+    const data = await res.json()
     return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    return proxyError(err)
   }
 }
 
@@ -26,12 +28,13 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
-    const data = await res.json()
     if (!res.ok) {
-      return NextResponse.json({ error: data.error || 'Failed to update goal' }, { status: res.status })
+      return NextResponse.json({ error: await readBackendError(res, 'Failed to update goal') }, { status: res.status })
     }
+
+    const data = await res.json()
     return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    return proxyError(err)
   }
 }

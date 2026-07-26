@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import dynamic from 'next/dynamic'
-import { Wallet } from 'lucide-react'
+import { AlertCircle, Wallet } from 'lucide-react'
 import { SummaryCards } from '@/components/summary-cards'
 import { MonthlyChart } from '@/components/monthly-chart'
 import { CategoryPieChart } from '@/components/category-pie-chart'
@@ -22,9 +22,30 @@ const HistoricalView = dynamic(
 export default function Page() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'history' | 'plan' | 'settings'>('dashboard')
 
+  const [subscriptionWarning, setSubscriptionWarning] = useState<string | null>(null)
+
   // Auto-procesar suscripciones pendientes al cargar la app
   useEffect(() => {
-    fetch('/api/subscriptions/process', { method: 'POST' }).catch(() => {})
+    const process = async () => {
+      try {
+        const res = await fetch('/api/subscriptions/process', { method: 'POST' })
+        const body = await res.json().catch(() => null)
+        if (!res.ok) {
+          throw new Error(body?.error ?? `Error ${res.status}`)
+        }
+        // 207: algunas suscripciones no se pudieron cobrar.
+        if (Array.isArray(body?.errors) && body.errors.length > 0) {
+          throw new Error(
+            body.errors.map((e: { name?: string; error: string }) => `${e.name ?? ''}: ${e.error}`).join(' · ')
+          )
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'error desconocido'
+        console.error('Fallo al procesar las suscripciones automáticas:', err)
+        setSubscriptionWarning(`No se pudieron procesar las suscripciones automáticas — ${message}`)
+      }
+    }
+    process()
   }, [])
 
   const playMeow = () => {
@@ -54,6 +75,22 @@ export default function Page() {
       </header>
 
       <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6 sm:px-6">
+        {subscriptionWarning && (
+          <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-destructive/10 px-4 py-3 text-sm text-destructive">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>{subscriptionWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSubscriptionWarning(null)}
+              className="text-xs font-semibold hover:underline cursor-pointer"
+            >
+              Descartar
+            </button>
+          </div>
+        )}
+
         {/* Selector de Pestañas (Tab Switcher) */}
         <div className="inline-flex rounded-lg bg-muted p-1 self-start select-none shadow-inner flex-wrap">
           <button

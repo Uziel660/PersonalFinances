@@ -3,7 +3,7 @@
 import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Trash2, AlertCircle, Loader2, Target, DollarSign, X, Pin } from 'lucide-react'
-import { fetcher, formatCurrency, type Goal } from '@/lib/api'
+import { fetcher, formatCurrency, readErrorMessage, type Goal } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 
 const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
@@ -33,8 +33,7 @@ export function SavingsGoals() {
         method: 'DELETE',
       })
       if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al eliminar meta')
+        throw new Error(await readErrorMessage(res, 'Error al eliminar meta'))
       }
       
       // La meta se eliminó y el dinero se reembolsó, recargamos todo
@@ -45,8 +44,8 @@ export function SavingsGoals() {
         mutate('/api/summary/monthly'),
         mutate('/api/summary/categories'),
       ])
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al eliminar meta')
     }
   }
 
@@ -61,11 +60,16 @@ export function SavingsGoals() {
         if (currentlyPinned.length >= 2) {
           // Unpin the first one
           const oldestPinned = currentlyPinned[0]
-          await fetch(`/api/goals/${oldestPinned.id}`, {
+          const unpinRes = await fetch(`/api/goals/${oldestPinned.id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ is_pinned: 0 }),
           })
+          if (!unpinRes.ok) {
+            throw new Error(
+              await readErrorMessage(unpinRes, `No se pudo desanclar la meta "${oldestPinned.name}"`)
+            )
+          }
         }
       }
 
@@ -75,12 +79,11 @@ export function SavingsGoals() {
         body: JSON.stringify({ is_pinned: isPinning ? 1 : 0 }),
       })
       if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al actualizar meta')
+        throw new Error(await readErrorMessage(res, 'Error al actualizar meta'))
       }
-      mutate('/api/goals')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+      await mutate('/api/goals')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al actualizar meta')
     }
   }
 
@@ -130,8 +133,7 @@ export function SavingsGoals() {
       })
 
       if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al crear meta')
+        throw new Error(await readErrorMessage(res, 'Error al crear meta'))
       }
 
       await mutate('/api/goals')
@@ -139,8 +141,8 @@ export function SavingsGoals() {
       setName('')
       setTargetAmount('')
       setDeadline('')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al crear meta')
     } finally {
       setSubmitting(false)
     }
@@ -160,8 +162,7 @@ export function SavingsGoals() {
       })
 
       if (!res.ok) {
-        const d = await res.json()
-        throw new Error(d.error || 'Error al aportar a la meta')
+        throw new Error(await readErrorMessage(res, 'Error al aportar a la meta'))
       }
 
       await Promise.all([
@@ -174,8 +175,8 @@ export function SavingsGoals() {
       
       setContributeGoalId(null)
       setContributeAmount('')
-    } catch (err: any) {
-      setErrorMsg(err.message)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al aportar a la meta')
     } finally {
       setSubmitting(false)
     }
@@ -316,7 +317,9 @@ export function SavingsGoals() {
       )}
 
       {error ? (
-        <div className="p-8 text-center text-sm text-destructive">Error al cargar metas.</div>
+        <div className="p-8 text-center text-sm text-destructive">
+          Error al cargar metas: {error instanceof Error ? error.message : 'error desconocido'}
+        </div>
       ) : isLoading || !goals ? (
         <div className="p-5 flex flex-col gap-3">
           {[1,2].map(i => <div key={i} className="h-24 animate-pulse rounded-lg bg-muted" />)}

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { API_URL } from '@/lib/config'
+import { proxyError, readBackendError } from '@/lib/proxy'
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -11,14 +12,15 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       body: JSON.stringify(body),
     })
     
-    const data = await res.json()
     if (!res.ok) {
-      return NextResponse.json({ error: data.error || 'Failed to update category' }, { status: res.status })
+      return NextResponse.json({ error: await readBackendError(res, 'Failed to update category') }, { status: res.status })
     }
+
+    const data = await res.json()
     
     return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    return proxyError(err)
   }
 }
 
@@ -28,12 +30,13 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     const res = await fetch(`${API_URL}/categories/${id}`, {
       method: 'DELETE',
     })
-    const data = await res.json()
     if (!res.ok) {
-      return NextResponse.json({ error: data.error || 'Failed to delete category' }, { status: res.status })
+      return NextResponse.json({ error: await readBackendError(res, 'Failed to delete category') }, { status: res.status })
     }
+
+    const data = await res.json()
     return NextResponse.json(data)
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    return proxyError(err)
   }
 }

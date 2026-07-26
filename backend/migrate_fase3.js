@@ -24,14 +24,26 @@ db.serialize(() => {
 
   // Asegurar que exista una categoría "Ahorro" para enlazar las transacciones
   db.get("SELECT id FROM categories WHERE name = 'Ahorro'", (err, row) => {
+    if (err) {
+      console.error("Error al buscar la categoría 'Ahorro':", err.message);
+      process.exitCode = 1;
+      return;
+    }
     if (!row) {
-      db.run("INSERT INTO categories (name, type, icon) VALUES ('Ahorro', 'expense', 'PiggyBank')");
-      console.log("Categoría 'Ahorro' creada.");
+      db.run("INSERT INTO categories (name, type, icon) VALUES ('Ahorro', 'expense', 'PiggyBank')", (insertErr) => {
+        if (insertErr) {
+          console.error("Error al crear la categoría 'Ahorro':", insertErr.message);
+          process.exitCode = 1;
+          return;
+        }
+        console.log("Categoría 'Ahorro' creada.");
+      });
     }
   });
 });
 
 setTimeout(() => {
-  console.log("Migración completada.");
-  process.exit(0);
+  const failed = process.exitCode === 1;
+  console.log(failed ? "Migración completada con errores." : "Migración completada.");
+  process.exit(failed ? 1 : 0);
 }, 1000);

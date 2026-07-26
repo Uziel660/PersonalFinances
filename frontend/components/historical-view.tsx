@@ -13,7 +13,7 @@ import {
   Filter,
   Pencil,
 } from "lucide-react"
-import { fetcher, formatCurrency, formatDate, type Category, type Transaction, type PaginatedResponse } from "@/lib/api"
+import { fetcher, formatCurrency, formatDate, readErrorMessage, type Category, type Transaction, type PaginatedResponse } from "@/lib/api"
 import { DateRangePicker } from "./date-range-picker"
 import { SearchAndPagination } from "./search-pagination"
 import { EditTransactionModal } from "./edit-transaction-modal"
@@ -93,7 +93,7 @@ export function HistoricalView() {
     setDeleteError(null)
     try {
       const res = await fetch(`/api/transactions/${id}`, { method: "DELETE" })
-      if (!res.ok) throw new Error("No se pudo eliminar la transacción")
+      if (!res.ok) throw new Error(await readErrorMessage(res, "No se pudo eliminar la transacción"))
       await Promise.all([mutate(url), mutate(rangeUrl)])
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "Error al eliminar")
@@ -231,7 +231,8 @@ export function HistoricalView() {
         {error && (
           <div className="mb-4 flex items-center justify-center gap-2 p-8 text-sm text-destructive border border-destructive/20 rounded-lg bg-destructive/10">
             <AlertCircle className="size-4" aria-hidden="true" />
-            Ocurrió un error al cargar las transacciones.
+            Ocurrió un error al cargar las transacciones:{" "}
+            {error instanceof Error ? error.message : "error desconocido"}
           </div>
         )}
 

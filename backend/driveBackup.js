@@ -100,18 +100,16 @@ async function findExistingBackupFileId(drive) {
   // Fallback: Buscamos globalmente cualquier archivo 'database.sqlite' que esté compartido con el robot.
   // Esto permite que el usuario simplemente cree un archivo en su Drive, se lo comparta al robot,
   // y el sistema lo detecte automáticamente sin requerir IDs manuales.
-  try {
-    const responseGlobal = await drive.files.list({
-      q: `name = '${DB_FILE_NAME}' and trashed = false`,
-      fields: 'files(id, name)',
-      spaces: 'drive',
-    });
-    const filesGlobal = responseGlobal.data.files;
-    return filesGlobal && filesGlobal.length > 0 ? filesGlobal[0].id : null;
-  } catch (err) {
-    console.error('❌ Error en búsqueda global de backup en Drive:', err.message);
-    return null;
-  }
+  // Si esta búsqueda también falla no se puede saber si el archivo existe, así
+  // que el error se propaga en vez de devolver null (que llevaría a crear un
+  // duplicado o a fallar más adelante con un mensaje engañoso).
+  const responseGlobal = await drive.files.list({
+    q: `name = '${DB_FILE_NAME}' and trashed = false`,
+    fields: 'files(id, name)',
+    spaces: 'drive',
+  });
+  const filesGlobal = responseGlobal.data.files;
+  return filesGlobal && filesGlobal.length > 0 ? filesGlobal[0].id : null;
 }
 
 // Variables para rastrear el estado del backup
@@ -129,20 +127,26 @@ let lastBackupStatus = {
  */
 async function backupDatabaseToDrive() {
   if (!fs.existsSync(DB_FILE_PATH)) {
-    console.warn('⚠️  No se encontró database.sqlite, se omite el backup.');
-    return;
+    // Antes se devolvía sin más y el estado quedaba como el del último backup
+    // exitoso, ocultando que ya no se está respaldando nada.
+    const err = new Error(`No se encontró la base de datos en ${DB_FILE_PATH}, no hay nada que respaldar.`);
+    lastBackupStatus = { success: false, date: new Date().toISOString(), error: err.message };
+    throw err;
   }
 
-  const drive = getDriveClient();
-
-  const media = {
-    mimeType: 'application/x-sqlite3',
-    body: fs.createReadStream(DB_FILE_PATH),
-  };
-
   try {
+    // Dentro del try para que un credentials.json ausente o inválido también
+    // quede reflejado en lastBackupStatus.
+    const drive = getDriveClient();
+
+    const media = {
+      mimeType: 'application/x-sqlite3',
+      body: fs.createReadStream(DB_FILE_PATH),
+    };
+
     // Método 1: Si especificaron un ID de archivo directo
     const directFileId = process.env.GOOGLE_DRIVE_FILE_ID;
+    let directUpdateError = null;
     if (directFileId && directFileId !== 'TU_FILE_ID_AQUI') {
       try {
         await drive.files.update({ fileId: directFileId, media });
@@ -152,6 +156,7 @@ async function backupDatabaseToDrive() {
       } catch (err) {
         console.error(`❌ Falló la actualización directa usando GOOGLE_DRIVE_FILE_ID:`, err.message);
         // Fallback al método 2 (búsqueda en carpeta) si falla la actualización directa
+        directUpdateError = err;
       }
     }
 
@@ -159,6 +164,14 @@ async function backupDatabaseToDrive() {
     const existingFileId = await findExistingBackupFileId(drive);
 
     const fileMetadata = { name: DB_FILE_NAME, parents: [DRIVE_FOLDER_ID] };
+
+    if (!existingFileId && !DRIVE_FOLDER_ID) {
+      // Crear sin carpeta destino dejaría el backup en un lugar impredecible.
+      throw new Error(
+        'No existe un backup previo y falta GOOGLE_DRIVE_FOLDER_ID: define la carpeta destino en el .env.' +
+          (directUpdateError ? ` La actualización directa falló con: ${directUpdateError.message}` : '')
+      );
+    }
 
     if (existingFileId) {
       // Sobrescribe el contenido del archivo ya existente
