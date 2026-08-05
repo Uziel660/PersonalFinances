@@ -4,6 +4,7 @@ import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Trash2, AlertCircle, Loader2, Target, DollarSign, X, Pin } from 'lucide-react'
 import { fetcher, formatCurrency, type Goal } from '@/lib/api'
+import { authHeaders } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 
 const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
@@ -31,6 +32,7 @@ export function SavingsGoals() {
     try {
       const res = await fetch(`/api/goals/${id}`, {
         method: 'DELETE',
+        headers: { ...authHeaders() },
       })
       if (!res.ok) {
         const d = await res.json()
@@ -63,7 +65,7 @@ export function SavingsGoals() {
           const oldestPinned = currentlyPinned[0]
           await fetch(`/api/goals/${oldestPinned.id}`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
             body: JSON.stringify({ is_pinned: 0 }),
           })
         }
@@ -71,7 +73,7 @@ export function SavingsGoals() {
 
       const res = await fetch(`/api/goals/${goal.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ is_pinned: isPinning ? 1 : 0 }),
       })
       if (!res.ok) {
@@ -121,7 +123,7 @@ export function SavingsGoals() {
     try {
       const res = await fetch('/api/goals', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           name,
           target_amount: Number(targetAmount),
@@ -155,7 +157,7 @@ export function SavingsGoals() {
     try {
       const res = await fetch(`/api/goals/${goalId}/contribute`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ amount: Number(contributeAmount) })
       })
 
@@ -226,7 +228,7 @@ export function SavingsGoals() {
 
         <div className="h-2 w-full overflow-hidden rounded-full bg-muted-foreground/20 mb-4 relative">
           <div 
-            className={`absolute inset-y-0 left-0 ${isCompleted ? 'bg-income' : 'bg-primary'} transition-all duration-1000 ease-out`}
+            className={`absolute inset-y-0 left-0 ${isCompleted ? 'bg-income' : 'bg-primary'} transition-[width] duration-1000 ease-out`}
             style={{ width: `${percentage}%` }}
           />
         </div>
@@ -248,9 +250,9 @@ export function SavingsGoals() {
                 value={contributeAmount}
                 onChange={e => setContributeAmount(e.target.value)}
               />
-              <Button type="submit" size="sm" disabled={submitting} className="h-8 text-xs shrink-0">
-                Aportar
-              </Button>
+               <Button type="submit" size="sm" disabled={submitting} className="h-8 text-xs shrink-0 bg-accent/10 border border-accent text-accent hover:bg-accent/20">
+                 Aportar
+               </Button>
             </div>
             <Button type="button" variant="ghost" size="sm" className="h-7 text-xs w-full text-muted-foreground" onClick={() => setContributeGoalId(null)}>
               Cancelar
@@ -266,17 +268,19 @@ export function SavingsGoals() {
   }
 
   return (
-    <section className="rounded-xl border border-border bg-card">
+    <section className="rounded-xl border border-border bg-card/20 shadow-sm backdrop-blur-xs">
       <header className="border-b border-border p-5 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Target className="size-5 text-primary" />
+          <span className="flex size-8 items-center justify-center rounded-lg border border-border-accent bg-card/30 text-accent">
+            <Target className="size-4" />
+          </span>
           <div>
-            <h2 className="text-base font-semibold text-foreground">Metas de Ahorro</h2>
-            <p className="text-sm text-muted-foreground">Ahorra con un propósito claro</p>
+            <span className="text-[10px] font-mono tracking-widest uppercase text-accent/80">PROYECTOS & METAS</span>
+            <h2 className="text-base font-serif-title tracking-wide text-foreground">Metas de Ahorro</h2>
           </div>
         </div>
-        <Button onClick={() => setIsAdding(!isAdding)} size="sm">
-          {isAdding ? 'Cancelar' : <><Plus className="size-4 mr-1" /> Nueva Meta</>}
+        <Button onClick={() => setIsAdding(!isAdding)} variant="ledger" size="xs">
+          {isAdding ? 'Cancelar' : <><Plus className="size-3.5 mr-1" /> Nueva Meta</>}
         </Button>
       </header>
 
@@ -352,7 +356,7 @@ export function SavingsGoals() {
               </Button>
             </header>
             <div className="flex-1 overflow-y-auto p-5">
-              <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-5 grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(260px,1fr))]">
                 {goals?.map(renderGoalCard)}
               </div>
             </div>

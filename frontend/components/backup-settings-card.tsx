@@ -4,6 +4,7 @@ import { useState } from "react"
 import { CloudUpload, CheckCircle2, AlertTriangle, Loader2, RefreshCw, ChevronDown, ChevronUp } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import useSWR from "swr"
+import { authHeaders } from "@/lib/auth"
 
 interface BackupStatus {
   success: boolean | null
@@ -12,7 +13,7 @@ interface BackupStatus {
   isRunning?: boolean
 }
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json())
+const fetcher = (url: string) => fetch(url, { headers: { ...authHeaders() } }).then((r) => r.json())
 
 function formatRelativeTime(isoDate: string): string {
   const diff = Date.now() - new Date(isoDate).getTime()
@@ -43,7 +44,7 @@ export function BackupSettingsCard() {
     setTriggerError(null)
     setTriggerSuccess(false)
     try {
-      const res = await fetch("/api/backup/run", { method: "POST" })
+      const res = await fetch("/api/backup/run", { method: "POST", headers: { ...authHeaders() } })
       if (!res.ok) {
         const errJson = await res.json().catch(() => null)
         throw new Error(errJson?.error || "Fallo en la comunicación con el servidor")
@@ -64,11 +65,11 @@ export function BackupSettingsCard() {
       {/* Header */}
       <div className="mb-4 flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-muted/60">
-            <CloudUpload className="h-5 w-5 text-foreground" />
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/10 text-accent">
+            <CloudUpload className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-sm font-semibold text-foreground">Copia de Seguridad</p>
+            <p className="text-sm font-serif-title tracking-wide text-foreground">Copia de Seguridad</p>
             <p className="text-xs text-muted-foreground">Google Drive · Service Account</p>
           </div>
         </div>

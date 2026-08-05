@@ -4,6 +4,7 @@ import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { AlertCircle, Plus, Loader2, Save, Trash2, Edit2 } from 'lucide-react'
 import { fetcher, formatCurrency, type Category } from '@/lib/api'
+import { authHeaders } from '@/lib/auth'
 import { Button } from '@/components/ui/button'
 
 const inputClasses = "w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
@@ -45,7 +46,7 @@ export function BudgetManager() {
     try {
       const res = await fetch(`/api/categories/${categoryId}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ budget_limit: limit })
       })
       if (!res.ok) throw new Error('Error al guardar presupuesto')
@@ -75,10 +76,10 @@ export function BudgetManager() {
   }
 
   return (
-    <section className="rounded-xl border border-border bg-card">
+    <section className="rounded-xl border border-border bg-card/20 shadow-sm backdrop-blur-xs">
       <header className="border-b border-border p-5">
-        <h2 className="text-base font-semibold text-foreground">Presupuestos Mensuales</h2>
-        <p className="text-sm text-muted-foreground">Establece límites de gasto por categoría</p>
+        <span className="text-[10px] font-mono tracking-widest uppercase text-accent/80">CONTROL DE GASTOS</span>
+        <h2 className="text-base font-serif-title tracking-wide text-foreground">Presupuestos Mensuales</h2>
       </header>
 
       {errorMsg && (
@@ -100,7 +101,7 @@ export function BudgetManager() {
 
           let barColor = 'bg-primary'
           if (percentage >= 100) barColor = 'bg-destructive'
-          else if (percentage >= 80) barColor = 'bg-yellow-500'
+          else if (percentage >= 80) barColor = 'bg-warning'
 
           return (
             <div key={cat.id} className="flex flex-col gap-2">
@@ -157,7 +158,7 @@ export function BudgetManager() {
               {hasBudget && !isEditing && (
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                   <div 
-                    className={`h-full ${barColor} transition-all duration-500`}
+                    className={`h-full ${barColor} transition-[width] duration-500`}
                     style={{ width: `${percentage}%` }}
                   />
                 </div>

@@ -22,6 +22,9 @@ export interface Transaction {
   category_id: number
   category_name: string
   category_icon?: string
+  card_id?: number | null
+  card_name?: string | null
+  card_last_4?: string | null
 }
 
 export interface PaginatedResponse<T> {
@@ -64,8 +67,14 @@ export interface Goal {
   is_pinned?: number
 }
 
+import { authHeaders, handleUnauthorized } from './auth'
+
 export async function fetcher<T>(url: string): Promise<T> {
-  const res = await fetch(url)
+  const res = await fetch(url, { headers: { ...authHeaders() } })
+  if (res.status === 401) {
+    handleUnauthorized()
+    throw new Error('Sesión expirada. Redirigiendo al login…')
+  }
   if (!res.ok) {
     throw new Error(`Error de conexión (${res.status})`)
   }

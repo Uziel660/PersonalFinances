@@ -11,16 +11,16 @@ interface CategorySummary {
   amount: number
 }
 
-// Colores armoniosos para el gráfico de pastel que encajen en modo oscuro
+// Warm artisan colors for the ledger theme
 const COLORS = [
-  'oklch(0.65 0.22 25)', // Rojo/Naranja principal
-  'oklch(0.72 0.19 150)', // Verde
-  'oklch(0.70 0.15 250)', // Azul
-  'oklch(0.75 0.18 50)',  // Amarillo oscuro
-  'oklch(0.60 0.15 300)', // Violeta
-  'oklch(0.65 0.18 200)', // Cian
-  'oklch(0.65 0.20 350)', // Rosa
-  'oklch(0.55 0.10 100)', // Verde oliva
+  'oklch(0.68 0.18 45)',  // Ámbar cálido / Cobre
+  'oklch(0.72 0.16 150)', // Esmeralda
+  'oklch(0.65 0.19 264)', // Índigo / Violeta
+  'oklch(0.75 0.16 80)',  // Oro / Mostaza
+  'oklch(0.68 0.20 20)',  // Carmesí / Terracota
+  'oklch(0.70 0.14 195)', // Azul cianita
+  'oklch(0.62 0.16 310)', // Púrpura
+  'oklch(0.65 0.12 110)', // Salvia / Olivo
 ]
 
 export function CategoryPieChart() {
@@ -30,19 +30,19 @@ export function CategoryPieChart() {
   const chartData = data?.filter(item => item.amount > 0) || []
 
   return (
-    <section className="flex h-full flex-col rounded-xl border border-border bg-card p-5">
-      <header className="mb-4">
-        <h2 className="text-base font-semibold text-foreground">Distribución de Gastos</h2>
-        <p className="text-sm text-muted-foreground">Mes actual por categoría</p>
+    <section className="flex h-full flex-col rounded-xl border border-border bg-card/20 p-5 shadow-sm backdrop-blur-xs">
+      <header className="mb-4 pb-2 border-b border-border">
+        <span className="text-[10px] font-mono tracking-widest uppercase text-accent/80">ANÁLISIS POR CATEGORÍA</span>
+        <h2 className="text-base font-serif-title tracking-wide text-foreground">Distribución de Gastos</h2>
       </header>
-
+      
       {error ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-destructive">
           <AlertCircle className="size-4" aria-hidden="true" />
           No se pudo cargar el gráfico.
         </div>
       ) : isLoading || !data ? (
-        <div className="h-72 flex-1 animate-pulse rounded-lg bg-muted" />
+        <div className="h-72 flex-1 animate-pulse rounded-lg bg-card/10" />
       ) : chartData.length === 0 ? (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
           Aún no hay gastos registrados este mes.
@@ -67,14 +67,9 @@ export function CategoryPieChart() {
                 ))}
               </Pie>
               <Tooltip
-                contentStyle={{
-                  backgroundColor: 'var(--popover)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '0.5rem',
-                  color: 'var(--popover-foreground)',
-                }}
+                contentStyle={{ backgroundColor: 'var(--popover)', border: '1px solid var(--border)', borderRadius: '0.5rem', color: 'var(--popover-foreground)' }}
                 itemStyle={{ color: 'var(--foreground)' }}
-                formatter={(value: number) => [formatCurrency(value), 'Gasto']}
+                formatter={(value: any) => [formatCurrency(Number(value) || 0), 'Gasto']}
               />
               <Legend 
                 layout="horizontal" 

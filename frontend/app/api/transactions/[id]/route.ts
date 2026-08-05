@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { API_URL } from '@/lib/config'
+import { forwardAuthHeaders } from '@/lib/server-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,7 +12,8 @@ export async function DELETE(
     const { id } = await params
     const res = await fetch(`${API_URL}/transactions/${id}`, {
       method: 'DELETE',
-      cache: 'no-store'
+      cache: 'no-store',
+      headers: { ...forwardAuthHeaders(request) },
     })
 
     if (!res.ok) {
@@ -38,7 +40,7 @@ export async function PUT(
     const body = await request.json()
     const res = await fetch(`${API_URL}/transactions/${id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...forwardAuthHeaders(request) },
       body: JSON.stringify(body),
     })
 

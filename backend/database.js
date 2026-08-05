@@ -63,20 +63,15 @@ db.run('PRAGMA journal_mode=WAL;', (err) => {
  * (tabla "padre"), luego `transactions` (tabla "hija" con FK).
  */
 db.serialize(() => {
-  // ------------------------------------------------------------------
-  // Tabla: categories
-  // ------------------------------------------------------------------
-  // id       -> Identificador único autoincremental.
-  // name     -> Nombre de la categoría (ej. "Comida", "Salario").
-  // type     -> 'income' (ingreso) o 'expense' (gasto). Restringido con CHECK.
-  // icon     -> Nombre/clave de un ícono para mostrar en el frontend.
+  // 1. CREATE TABLES
   db.run(`
     CREATE TABLE IF NOT EXISTS categories (
       id           INTEGER PRIMARY KEY AUTOINCREMENT,
       name         TEXT NOT NULL,
       type         TEXT NOT NULL CHECK (type IN ('income', 'expense')),
       icon         TEXT,
-      budget_limit INTEGER
+      budget_limit INTEGER,
+      user_id      TEXT
     );
   `, (err) => {
     if (!err) {
@@ -105,21 +100,25 @@ db.serialize(() => {
     }
   });
 
-  // ------------------------------------------------------------------
-  // Tabla: transactions
-  // ------------------------------------------------------------------
-  // id           -> Identificador único autoincremental.
-  // amount       -> Monto guardado en CENTAVOS (INTEGER) para evitar
-  //                 errores de precisión con decimales flotantes.
-  //                 Ej: RD$1,500.50 se guarda como 150050.
-  // type         -> 'income' o 'expense', debe coincidir con la lógica
-  //                 de la categoría asociada (validación a nivel de app).
-  // category_id  -> Llave foránea que referencia a categories(id).
-  // description  -> Texto libre opcional describiendo la transacción.
-  // date         -> Fecha de la transacción en formato ISO 8601 (YYYY-MM-DD).
-  //
-  // ON DELETE RESTRICT: evita borrar una categoría si todavía tiene
-  // transacciones asociadas (protege la integridad del historial).
+  // Idempotently ensure the global 'Otros' (expense, user_id=NULL) catch-all
+  // category exists. Runs on every boot, inserts only if missing. Used by the
+  // email harvester as a deterministic landing category for transactions whose
+  // category cannot be resolved, instead of dumping them into an arbitrary /
+  // misnamed category.
+  db.run(
+    `INSERT INTO categories (name, type, icon, user_id)
+     SELECT 'Otros', 'expense', 'MoreHorizontal', NULL
+     WHERE NOT EXISTS (
+       SELECT 1 FROM categories
+       WHERE lower(name) = 'otros' AND (user_id IS NULL)
+     )`,
+    function (err) {
+      if (!err && this.changes > 0) {
+        console.log('🌱 Categoría global "Otros" sembrada (cajón de sastre del harvester).');
+      }
+    }
+  );
+
   db.run(`
     CREATE TABLE IF NOT EXISTS transactions (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,6 +128,7 @@ db.serialize(() => {
       description TEXT,
       tags        TEXT,
       date        TEXT NOT NULL,
+      user_id     TEXT,
       FOREIGN KEY (category_id)
         REFERENCES categories(id)
         ON DELETE RESTRICT
@@ -136,9 +136,6 @@ db.serialize(() => {
     );
   `);
 
-  // ------------------------------------------------------------------
-  // Tabla: subscriptions
-  // ------------------------------------------------------------------
   db.run(`
     CREATE TABLE IF NOT EXISTS subscriptions (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,13 +146,11 @@ db.serialize(() => {
       frequency   TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly', 'yearly')),
       next_date   TEXT NOT NULL,
       active      INTEGER NOT NULL DEFAULT 1,
+      user_id     TEXT,
       FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT
     );
   `);
 
-  // ------------------------------------------------------------------
-  // Tabla: savings_goals
-  // ------------------------------------------------------------------
   db.run(`
     CREATE TABLE IF NOT EXISTS savings_goals (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,25 +159,90 @@ db.serialize(() => {
       current_amount INTEGER NOT NULL DEFAULT 0,
       icon          TEXT,
       deadline      TEXT,
-      is_pinned     INTEGER DEFAULT 0
+      is_pinned     INTEGER DEFAULT 0,
+      user_id       TEXT
     );
-  `, (err) => {
-    if (!err) {
-      // Intentar agregar la columna por si la tabla ya existía sin ella (ignorar error si ya existe)
-      db.run('ALTER TABLE savings_goals ADD COLUMN is_pinned INTEGER DEFAULT 0;', () => {});
-    }
-  });
+  `);
 
-  // ------------------------------------------------------------------
-  // Índices de rendimiento (idempotentes con IF NOT EXISTS)
-  // ------------------------------------------------------------------
-  // Acelera filtros por fecha (ORDER BY date DESC) y filtros por
-  // año/mes con strftime que escanean la columna date.
+  // ——— Fase 1: Integración Bancaria ———
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS email_integrations (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id        TEXT NOT NULL,
+      provider       TEXT NOT NULL CHECK (provider IN ('gmail', 'outlook')),
+      email_address  TEXT NOT NULL,
+      access_token   TEXT,
+      refresh_token  TEXT,
+      status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'error', 'pending')),
+      created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS bank_cards (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id        TEXT NOT NULL,
+      bank_name      TEXT NOT NULL,
+      last_4_digits  TEXT NOT NULL CHECK (length(last_4_digits) = 4),
+      card_type      TEXT NOT NULL CHECK (card_type IN ('debit', 'credit', 'savings')),
+      initial_balance INTEGER NOT NULL DEFAULT 0,
+      product_name   TEXT,
+      currency       TEXT NOT NULL DEFAULT 'RD$',
+      credit_limit   INTEGER,
+      brand          TEXT NOT NULL DEFAULT 'N/A',
+      created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS processed_emails (
+      message_id    TEXT PRIMARY KEY,
+      processed_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // Table: harvest_queue (SQLite-backed queue for bank email processing)
+  db.run(`
+    CREATE TABLE IF NOT EXISTS harvest_queue (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      integration_id INTEGER NOT NULL,
+      message_id     TEXT NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+      retry_count    INTEGER NOT NULL DEFAULT 0,
+      next_retry_at  TEXT,
+      error_message  TEXT,
+      created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // 2. RUN ALTER TABLES (Migrations)
+  db.run('ALTER TABLE categories ADD COLUMN user_id TEXT;', () => {});
+  db.run('ALTER TABLE transactions ADD COLUMN user_id TEXT;', () => {});
+  db.run('ALTER TABLE subscriptions ADD COLUMN user_id TEXT;', () => {});
+  db.run('ALTER TABLE savings_goals ADD COLUMN is_pinned INTEGER DEFAULT 0;', () => {});
+  db.run('ALTER TABLE savings_goals ADD COLUMN user_id TEXT;', () => {});
+  db.run('ALTER TABLE transactions ADD COLUMN card_id INTEGER REFERENCES bank_cards(id);', () => {});
+  db.run('ALTER TABLE transactions ADD COLUMN email_id TEXT;', () => {});
+  db.run('ALTER TABLE bank_cards ADD COLUMN product_name TEXT;', () => {});
+  db.run("ALTER TABLE bank_cards ADD COLUMN currency TEXT NOT NULL DEFAULT 'RD$';", () => {});
+  db.run('ALTER TABLE bank_cards ADD COLUMN credit_limit INTEGER;', () => {});
+  db.run("ALTER TABLE bank_cards ADD COLUMN brand TEXT NOT NULL DEFAULT 'N/A';", () => {});
+
+  // 3. CREATE INDICES
+  db.run('CREATE INDEX IF NOT EXISTS idx_categories_user ON categories(user_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_user ON transactions(user_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_savings_goals_user ON savings_goals(user_id);');
   db.run('CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date DESC);');
-
-  // Acelera filtros combinados de tipo + categoría, los más frecuentes
-  // en la vista del histórico.
   db.run('CREATE INDEX IF NOT EXISTS idx_transactions_type_cat ON transactions(type, category_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_email_integrations_user ON email_integrations(user_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_bank_cards_user ON bank_cards(user_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_card ON transactions(card_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_harvest_queue_status ON harvest_queue(status, next_retry_at);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_harvest_queue_integration ON harvest_queue(integration_id);');
+  db.run('CREATE INDEX IF NOT EXISTS idx_transactions_email ON transactions(email_id);');
 });
 
 module.exports = db;

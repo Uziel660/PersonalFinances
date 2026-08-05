@@ -12,14 +12,16 @@ import {
   Calendar,
   Filter,
   Pencil,
+  X,
 } from "lucide-react"
 import { fetcher, formatCurrency, formatDate, type Category, type Transaction, type PaginatedResponse } from "@/lib/api"
+import { authHeaders } from "@/lib/auth"
 import { DateRangePicker } from "./date-range-picker"
 import { SearchAndPagination } from "./search-pagination"
 import { EditTransactionModal } from "./edit-transaction-modal"
 
 const inputClasses =
-  "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/60"
+  "w-full rounded-lg border border-border bg-card/20 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 font-sans transition-all"
 
 export function HistoricalView() {
   const { mutate } = useSWRConfig()
@@ -54,14 +56,19 @@ export function HistoricalView() {
     setPage(1)
   }
 
+  const handleResetFilters = () => {
+    setFromDate("")
+    setToDate("")
+    setType("")
+    setCategoryId("")
+    setTags("")
+    setSearchTerm("")
+    setPage(1)
+  }
+
   // Paginated URL
   const url = useMemo(() => {
     const queryParams = new URLSearchParams()
-    // Si queremos que los filtros de rango de fechas afecten a la lista directamente en SQL, 
-    // tendríamos que agregarlo en backend server.js en GET /transactions. 
-    // Como el server actual solo soporta year y month, lo dejaremos que busque localmente 
-    // o aplicamos year y month si las fechas coinciden, pero lo mejor es agregar start/end en server.
-    // Por el momento, si no los tenemos en server, solo filtra visualmente o usar search.
     if (type) queryParams.append("type", type)
     if (categoryId) queryParams.append("category_id", categoryId)
     if (tags) queryParams.append("tags", tags)
@@ -79,9 +86,12 @@ export function HistoricalView() {
   const transactions = response?.data ?? []
   const totalPages = response?.totalPages ?? 1
 
-  // Real totals using the new range API (if dates are selected)
-  const rangeUrl = (fromDate && toDate) ? `/api/summary/range?start=${fromDate}&end=${toDate}` : '/api/summary'
-  const { data: summaryData } = useSWR(rangeUrl, fetcher)
+  // Totals: si hay rango seleccionado usamos /range, sino el historial completo (desde 2000-01-01 hasta hoy)
+  const today = new Date().toISOString().slice(0, 10)
+  const rangeUrl = fromDate && toDate
+    ? `/api/summary/range?start=${fromDate}&end=${toDate}`
+    : `/api/summary/range?start=2000-01-01&end=${today}`
+  const { data: summaryData } = useSWR<{ total_income?: number; total_expense?: number; balance?: number }>(rangeUrl, fetcher)
 
   const totalIncome = summaryData?.total_income ?? 0
   const totalExpense = summaryData?.total_expense ?? 0
@@ -92,7 +102,7 @@ export function HistoricalView() {
     setDeletingId(id)
     setDeleteError(null)
     try {
-      const res = await fetch(`/api/transactions/${id}`, { method: "DELETE" })
+      const res = await fetch(`/api/transactions/${id}`, { method: "DELETE", headers: { ...authHeaders() } })
       if (!res.ok) throw new Error("No se pudo eliminar la transacción")
       await Promise.all([mutate(url), mutate(rangeUrl)])
     } catch (err) {
@@ -128,14 +138,18 @@ export function HistoricalView() {
         }}
       />
 
-      <section className="rounded-xl border border-border bg-card p-5">
-        <header className="mb-4 flex items-center justify-between">
+      <section className="rounded-xl border border-border bg-card/20 p-5 shadow-sm backdrop-blur-xs">
+        <header className="mb-4 flex items-center justify-between pb-2 border-b border-border">
           <div className="flex items-center gap-2">
-            <Filter className="size-4 text-primary" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-foreground">Filtros de búsqueda</h2>
+            <Filter className="size-4 text-accent" aria-hidden="true" />
+            <div>
+              <span className="text-[10px] font-mono tracking-widest uppercase text-accent/80">HISTÓRICO</span>
+              <h2 className="text-base font-serif-title tracking-wide text-foreground">Transacciones</h2>
+            </div>
           </div>
-          <Button variant="outline" size="sm" onClick={handleExportCSV}>
-            Exportar CSV
+          <Button variant="outline" size="xs" className="h-7 text-xs" onClick={handleResetFilters}>
+            <X className="size-3 mr-1" />
+            Limpiar Filtros
           </Button>
         </header>
 
@@ -175,38 +189,38 @@ export function HistoricalView() {
       </section>
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <article className="rounded-xl border border-border bg-card p-5 hover:shadow-md transition-shadow duration-300">
+        <article className="rounded-xl ledger-ink-card bg-emerald-950/15 p-5">
           <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-muted-foreground">Ingresos</p>
-            <span className="flex size-9 items-center justify-center rounded-lg bg-income/15 text-income animate-pulse-slow">
-              <ArrowUpRight className="size-5" aria-hidden="true" />
+            <p className="text-xs font-mono uppercase tracking-wider text-emerald-400/90">Ingresos Totales</p>
+            <span className="flex size-8 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-400">
+              <ArrowUpRight className="size-4" aria-hidden="true" />
             </span>
           </div>
-          <p className="mt-3 text-3xl font-semibold tracking-tight text-income">{formatCurrency(totalIncome)}</p>
+          <p className="mt-3 text-3xl font-serif font-semibold text-emerald-400">{formatCurrency(totalIncome)}</p>
         </article>
-        <article className="rounded-xl border border-border bg-card p-5 hover:shadow-md transition-shadow duration-300">
+        <article className="rounded-xl ledger-ink-card bg-rose-950/15 p-5">
           <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-muted-foreground">Gastos</p>
-            <span className="flex size-9 items-center justify-center rounded-lg bg-expense/15 text-expense animate-pulse-slow">
-              <ArrowDownRight className="size-5" aria-hidden="true" />
+            <p className="text-xs font-mono uppercase tracking-wider text-rose-400/90">Gastos Totales</p>
+            <span className="flex size-8 items-center justify-center rounded-lg bg-rose-500/20 text-rose-400">
+              <ArrowDownRight className="size-4" aria-hidden="true" />
             </span>
           </div>
-          <p className="mt-3 text-3xl font-semibold tracking-tight text-expense">{formatCurrency(totalExpense)}</p>
+          <p className="mt-3 text-3xl font-serif font-semibold text-rose-400">{formatCurrency(totalExpense)}</p>
         </article>
-        <article className="rounded-xl border border-border bg-card p-5 hover:shadow-md transition-shadow duration-300">
+        <article className="rounded-xl ledger-gold-card p-5">
           <div className="flex items-center justify-between">
-            <p className="text-sm font-medium text-muted-foreground">Balance</p>
-            <span className={`flex size-9 items-center justify-center rounded-lg ${netBalance >= 0 ? 'bg-income/15 text-income' : 'bg-expense/15 text-expense'}`}>
-              <Calendar className="size-5" aria-hidden="true" />
+            <p className="text-xs font-mono uppercase tracking-wider text-accent/80">Balance Neto</p>
+            <span className={`flex size-8 items-center justify-center rounded-lg ${netBalance >= 0 ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+              <Calendar className="size-4" aria-hidden="true" />
             </span>
           </div>
-          <p className={`mt-3 text-3xl font-semibold tracking-tight ${netBalance >= 0 ? "text-income" : "text-expense"}`}>
+          <p className={`mt-3 text-3xl font-serif font-semibold ${netBalance >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
             {netBalance >= 0 ? "+" : ""}{formatCurrency(netBalance)}
           </p>
         </article>
       </section>
 
-      <section className="rounded-xl border border-border bg-card p-5">
+      <section className="rounded-xl border border-border bg-card/20 p-5 shadow-sm backdrop-blur-xs">
         <header className="mb-6">
           <SearchAndPagination
             value={searchTerm}

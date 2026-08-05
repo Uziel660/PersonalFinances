@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { API_URL } from '@/lib/config'
+import { forwardAuthHeaders } from '@/lib/server-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,7 +13,10 @@ export async function GET(request: Request) {
   })
 
   try {
-    const res = await fetch(backendUrl.toString(), { cache: 'no-store' })
+    const res = await fetch(backendUrl.toString(), {
+      cache: 'no-store',
+      headers: { ...forwardAuthHeaders(request) },
+    })
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch transactions' }, { status: res.status })
     }
@@ -26,7 +30,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { description, amount_decimal, type, category_id, tags, date } = body
+    const { description, amount_decimal, type, category_id, tags, date, card_id } = body
 
     if (
       typeof description !== 'string' ||
@@ -44,7 +48,7 @@ export async function POST(request: Request) {
 
     const res = await fetch(`${API_URL}/transactions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...forwardAuthHeaders(request) },
       body: JSON.stringify({
         description: description?.trim() || null,
         amount: amount_decimal,
@@ -52,6 +56,7 @@ export async function POST(request: Request) {
         category_id,
         tags: tags?.trim() || null,
         date,
+        card_id: card_id ?? null,
       }),
     })
 

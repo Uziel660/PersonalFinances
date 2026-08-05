@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server'
 import { API_URL } from '@/lib/config'
+import { forwardAuthHeaders } from '@/lib/server-auth'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const res = await fetch(`${API_URL}/summary`, { cache: 'no-store' })
+    const query = new URL(request.url).search;
+    const res = await fetch(`${API_URL}/summary${query}`, {
+      cache: 'no-store',
+      headers: { ...forwardAuthHeaders(request) },
+    })
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch summary' }, { status: res.status })
     }

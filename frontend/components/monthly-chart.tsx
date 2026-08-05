@@ -19,21 +19,21 @@ const EXPENSE_COLOR = 'oklch(0.65 0.22 25)'
 
 export function MonthlyChart() {
   const { data, error, isLoading } = useSWR<MonthlySummary[]>('/api/summary/monthly', fetcher)
-
+  
   return (
-    <section className="flex h-full flex-col rounded-xl border border-border bg-card p-5">
-      <header className="mb-4">
-        <h2 className="text-base font-semibold text-foreground">Histórico mensual</h2>
-        <p className="text-sm text-muted-foreground">Ingresos vs. gastos por mes</p>
+    <section className="flex h-full flex-col rounded-xl border border-border bg-card/20 p-5 shadow-sm backdrop-blur-xs">
+      <header className="mb-4 pb-2 border-b border-border">
+        <span className="text-[10px] font-mono tracking-widest uppercase text-accent/80">FLUJO DE CAJA</span>
+        <h2 className="text-base font-serif-title tracking-wide text-foreground">Histórico Mensual</h2>
       </header>
-
+      
       {error ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-sm text-destructive">
           <AlertCircle className="size-4" aria-hidden="true" />
           No se pudo cargar el gráfico.
         </div>
       ) : isLoading || !data ? (
-        <div className="h-72 flex-1 animate-pulse rounded-lg bg-muted" />
+        <div className="h-72 flex-1 animate-pulse rounded-lg bg-card/10" />
       ) : data.length === 0 ? (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
           Aún no hay datos para mostrar.
@@ -58,13 +58,8 @@ export function MonthlyChart() {
                 tickFormatter={(value: number) => `RD$${value.toLocaleString('es-DO')}`}
               />
               <Tooltip
-                cursor={{ fill: 'oklch(1 0 0 / 5%)' }}
-                contentStyle={{
-                  backgroundColor: 'var(--popover)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '0.5rem',
-                  color: 'var(--popover-foreground)',
-                }}
+                cursor={{ fill: 'var(--border)' }}
+                contentStyle={{ backgroundColor: 'var(--popover)', border: '1px solid var(--border)', borderRadius: '0.5rem', color: 'var(--popover-foreground)' }}
                 labelFormatter={(label: any) => typeof label === 'string' ? formatMonth(label) : ''}
                 formatter={(value: any, name: any) => [
                   formatCurrency(Number(value || 0)),
@@ -78,8 +73,8 @@ export function MonthlyChart() {
                   </span>
                 )}
               />
-              <Bar dataKey="income" fill={INCOME_COLOR} radius={[4, 4, 0, 0]} maxBarSize={40} />
-              <Bar dataKey="expense" fill={EXPENSE_COLOR} radius={[4, 4, 0, 0]} maxBarSize={40} />
+              <Bar dataKey="income" fill="var(--color-income)" radius={[4, 4, 0, 0]} maxBarSize={40} />
+              <Bar dataKey="expense" fill="var(--color-expense)" radius={[4, 4, 0, 0]} maxBarSize={40} />
             </BarChart>
           </ResponsiveContainer>
         </div>

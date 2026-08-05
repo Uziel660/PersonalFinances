@@ -4,6 +4,7 @@ import { useState, useMemo } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 import { Plus, Loader2, AlertCircle, Trash2 } from 'lucide-react'
 import { fetcher, type Category } from '@/lib/api'
+import { authHeaders } from '@/lib/auth'
 
 const inputClasses = 'w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/60'
 
@@ -26,7 +27,7 @@ export function CategorySelect({ value, onChange, type, required = false }: {
     try {
       const res = await fetch('/api/categories', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ name: newName.trim(), type, icon: type === 'income' ? 'ArrowUpRight' : 'ArrowDownRight' }),
       })
       if (!res.ok) throw new Error((await res.json())?.error ?? 'Error')
@@ -45,7 +46,7 @@ export function CategorySelect({ value, onChange, type, required = false }: {
     if (!confirm('¿Eliminar esta categoría?')) return
     setErrMsg('')
     try {
-      const res = await fetch(`/api/categories/${id}`, { method: 'DELETE' })
+      const res = await fetch(`/api/categories/${id}`, { method: 'DELETE', headers: { ...authHeaders() } })
       if (!res.ok) throw new Error((await res.json())?.error ?? 'Error')
       await mutate('/api/categories')
       if (Number(value) === id) onChange('')

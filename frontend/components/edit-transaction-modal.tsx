@@ -1,15 +1,23 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState } from "react"
 import { X, DollarSign, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import useSWR from "swr"
+import { authHeaders } from "@/lib/auth"
 
 interface Category {
   id: number
   name: string
   type: "income" | "expense"
   icon?: string
+}
+
+interface BankCard {
+  id: number
+  bank_name: string
+  last_4_digits: string
+  card_type: "debit" | "credit" | "savings"
 }
 
 interface Transaction {
@@ -20,6 +28,7 @@ interface Transaction {
   date: string
   category_id: number
   tags?: string
+  card_id?: number | null
 }
 
 interface EditTransactionModalProps {
@@ -29,60 +38,52 @@ interface EditTransactionModalProps {
   onSaved: () => void
 }
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json())
+const fetcher = (url: string) => fetch(url, { headers: { ...authHeaders() } }).then((r) => r.json())
 
 const inputClasses =
   "w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground transition-colors focus:border-ring/60 focus:outline-none focus:ring-2 focus:ring-ring/30"
 
 const labelClasses = "block text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1.5"
 
-export function EditTransactionModal({
+type EditTransactionFormProps = Omit<EditTransactionModalProps, "open" | "transaction"> & {
+  transaction: Transaction
+}
+
+function EditTransactionForm({
   transaction,
-  open,
   onClose,
   onSaved,
-}: EditTransactionModalProps) {
-  const [amount, setAmount] = useState("")
-  const [description, setDescription] = useState("")
-  const [categoryId, setCategoryId] = useState("")
-  const [type, setType] = useState<"income" | "expense">("expense")
-  const [date, setDate] = useState("")
-  const [tags, setTags] = useState("")
+}: EditTransactionFormProps) {
+  const [amount, setAmount] = useState(() => String(transaction.amount_decimal))
+  const [description, setDescription] = useState(() => transaction.description)
+  const [categoryId, setCategoryId] = useState(() => String(transaction.category_id))
+  const [type, setType] = useState<"income" | "expense">(() => transaction.type)
+  const [date, setDate] = useState(() => transaction.date)
+  const [tags, setTags] = useState(() => transaction.tags ?? "")
+  const [cardId, setCardId] = useState(() => transaction.card_id ? String(transaction.card_id) : "")
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const { data: categories } = useSWR<Category[]>("/api/categories", fetcher)
+  const { data: bankCards } = useSWR<BankCard[]>("/api/bank-cards", fetcher)
 
   const filteredCategories = categories?.filter((c) => c.type === type) ?? []
-
-  useEffect(() => {
-    if (transaction) {
-      setAmount(String(transaction.amount_decimal))
-      setDescription(transaction.description)
-      setCategoryId(String(transaction.category_id))
-      setType(transaction.type)
-      setDate(transaction.date)
-      setTags(transaction.tags ?? "")
-      setError(null)
-    }
-  }, [transaction])
-
-  if (!open || !transaction) return null
 
   const handleSave = async () => {
     setIsSaving(true)
     setError(null)
     try {
       const res = await fetch(`/api/transactions/${transaction.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({
-          amount_decimal: parseFloat(amount),
+          amount: parseFloat(amount),
           description,
           category_id: parseInt(categoryId),
           type,
           date,
           tags,
+          card_id: cardId ? Number(cardId) : null,
         }),
       })
       if (!res.ok) throw new Error("No se pudo guardar los cambios")
@@ -128,7 +129,7 @@ export function EditTransactionModal({
                   setType(t)
                   setCategoryId("")
                 }}
-                className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-all ${
+                className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-colors ${
                   type === t
                     ? t === "income"
                       ? "bg-income/20 text-income"
@@ -188,6 +189,27 @@ export function EditTransactionModal({
           </select>
         </div>
 
+        {/* Card / account */}
+        {bankCards && bankCards.length > 0 && (
+          <div className="mb-4">
+            <label className={labelClasses}>
+              Cuenta / Tarjeta <span className="normal-case font-normal opacity-60">(opcional)</span>
+            </label>
+            <select
+              value={cardId}
+              onChange={(e) => setCardId(e.target.value)}
+              className={inputClasses}
+            >
+              <option value="">Ninguna</option>
+              {bankCards.map((card) => (
+                <option key={card.id} value={card.id}>
+                  {card.bank_name} (•• {card.last_4_digits})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         {/* Tags */}
         <div className="mb-4">
           <label className={labelClasses}>Etiquetas</label>
@@ -238,4 +260,10 @@ export function EditTransactionModal({
       </div>
     </div>
   )
+}
+
+export function EditTransactionModal({ transaction, open, onClose, onSaved }: EditTransactionModalProps) {
+  if (!open || !transaction) return null
+
+  return <EditTransactionForm key={transaction.id} transaction={transaction} onClose={onClose} onSaved={onSaved} />
 }
