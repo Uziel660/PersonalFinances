@@ -45,4 +45,8 @@ Thumbs.db
 # Ignorar archivos de agentes de IA locales
 .claude/
 .codebase-memory/
+.codex/
+.opencode/
+.playwright-mcp/
+.agents/
 
